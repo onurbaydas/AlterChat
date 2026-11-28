@@ -5,18 +5,23 @@ use aes_gcm::{
 use argon2::Argon2;
 use zeroize::Zeroize;
 
-pub fn derive_key(password: &str, salt: &[u8]) -> [u8; 32] {
-    let argon2 = Argon2::default();
+/// Derives a 32-byte key with Argon2id (default parameters).
+///
+/// Fails instead of returning an all-zero key when Argon2 rejects its input
+/// (for example a salt shorter than 8 bytes).
+pub fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], &'static str> {
     let mut key = [0u8; 32];
-    let _ = argon2.hash_password_into(password.as_bytes(), salt, &mut key);
-    key
+    Argon2::default()
+        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .map_err(|_| "Key derivation failed")?;
+    Ok(key)
 }
 
 pub fn encrypt_file_data(password: &str, plaintext: &[u8]) -> Vec<u8> {
     let mut salt = [0u8; 16];
     OsRng.fill_bytes(&mut salt);
 
-    let key = derive_key(password, &salt);
+    let key = derive_key(password, &salt).expect("16-byte random salt is valid for Argon2");
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
 
     let mut nonce_bytes = [0u8; 12];
@@ -46,7 +51,7 @@ pub fn decrypt_file_data(password: &str, data: &[u8]) -> Result<Vec<u8>, &'stati
     let nonce_bytes = &data[16..28];
     let ciphertext = &data[28..];
 
-    let key = derive_key(password, salt);
+    let key = derive_key(password, salt)?;
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
     let nonce = Nonce::from_slice(nonce_bytes);
 
@@ -58,4 +63,26 @@ pub fn decrypt_file_data(password: &str, data: &[u8]) -> Result<Vec<u8>, &'stati
     k.zeroize();
 
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_salt_is_rejected_instead_of_zero_key() {
+        assert!(derive_key("password", b"short").is_err());
+    }
+
+    #[test]
+    fn truncated_salt_header_fails_decryption() {
+        assert!(decrypt_file_data("password", &[0u8; 10]).is_err());
+    }
+
+    #[test]
+    fn roundtrip() {
+        let blob = encrypt_file_data("password", b"hello");
+        assert_eq!(decrypt_file_data("password", &blob).unwrap(), b"hello");
+        assert!(decrypt_file_data("wrong", &blob).is_err());
+    }
 }

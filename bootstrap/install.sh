@@ -45,12 +45,8 @@ install_prebuilt() {
 install_from_source() {
     log "No prebuilt binary available; building from source (takes a few minutes)"
     command -v git >/dev/null || die "git is required to build from source"
-    if ! command -v cargo >/dev/null; then
-        log "Installing a Rust toolchain (rustup, minimal profile)"
-        curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
-        # shellcheck disable=SC1091
-        . "$HOME/.cargo/env"
-    fi
+    command -v cargo >/dev/null ||
+        die "cargo is required to build from source; install Rust from https://rustup.rs and re-run"
     git clone --depth 1 "https://github.com/${REPO}.git" "$tmp/src"
     (cd "$tmp/src" && cargo build --release -p alterchat-bootstrap)
     install -m 0755 "$tmp/src/target/release/alterchat-bootstrap" "$BIN"

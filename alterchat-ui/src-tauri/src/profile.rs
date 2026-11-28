@@ -39,11 +39,11 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     Ok(buf)
 }
 
-fn sqlcipher_key(password: &str, salt: &[u8]) -> String {
-    let mut raw = derive_key(password, salt);
+fn sqlcipher_key(password: &str, salt: &[u8]) -> Result<String, String> {
+    let mut raw = derive_key(password, salt).map_err(|e| format!("{e} (invalid db salt)"))?;
     let literal = format!("x'{}'", hex::encode(raw));
     raw.zeroize();
-    literal
+    Ok(literal)
 }
 
 fn profile_from_dir(
@@ -56,7 +56,7 @@ fn profile_from_dir(
     Ok(ResolvedProfile {
         dir: dir.to_path_buf(),
         db_path: dir.join(DB_FILE).to_string_lossy().into_owned(),
-        db_key: sqlcipher_key(password, &salt),
+        db_key: sqlcipher_key(password, &salt)?,
         keypair,
         amnesic: false,
     })
