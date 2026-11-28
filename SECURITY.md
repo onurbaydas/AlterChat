@@ -32,9 +32,9 @@ Please use private reporting for:
 
 ## Reporting Process
 
-Use GitHub private vulnerability reporting if enabled for the repository. If it
-is not available, contact the maintainer directly and avoid posting exploit
-details in a public issue.
+Report vulnerabilities privately through GitHub's private vulnerability
+reporting: <https://github.com/onurbaydas/AlterChat/security/advisories/new>.
+Do not post exploit details in a public issue.
 
 Please include:
 
