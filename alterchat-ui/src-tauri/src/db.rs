@@ -1556,6 +1556,95 @@ pub fn list_revoked_invite_ids(conn: &Connection) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct LegacyDb(PathBuf);
+
+    impl LegacyDb {
+        fn new(version: u32) -> Self {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            Self(std::env::temp_dir().join(format!(
+                "alterchat-migration-test-{}-{id}-v{version}.db",
+                std::process::id()
+            )))
+        }
+
+        fn path(&self) -> &str {
+            self.0.to_str().expect("test DB path must be UTF-8")
+        }
+    }
+
+    impl Drop for LegacyDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_file_backed_legacy_databases_upgrade_and_reopen() {
+        const KEY: &str = "migration-test-key";
+
+        for legacy_version in [1_u32, 2] {
+            let db = LegacyDb::new(legacy_version);
+            {
+                let conn = Connection::open(db.path()).expect("create legacy DB");
+                conn.pragma_update(None, "key", KEY)
+                    .expect("set SQLCipher key");
+                conn.execute_batch(
+                    "CREATE TABLE rooms (channel_name TEXT PRIMARY KEY, automerge_blob BLOB);
+                     CREATE TABLE ratchet_states (
+                         peer_id TEXT PRIMARY KEY, state_blob BLOB NOT NULL, updated_at INTEGER NOT NULL
+                     );
+                     INSERT INTO rooms VALUES ('room-a', X'010203');
+                     INSERT INTO ratchet_states VALUES ('peer-a', X'040506', 123);
+                     INSERT INTO ratchet_states VALUES ('dr:old-peer', X'0708', 123);",
+                )
+                .expect("create legacy schema and data");
+
+                if legacy_version == 2 {
+                    conn.execute_batch(
+                        "CREATE TABLE used_opk_ids (
+                             opk_id TEXT PRIMARY KEY, peer_id TEXT NOT NULL, used_at INTEGER NOT NULL
+                         );
+                         INSERT INTO used_opk_ids VALUES ('opk-a', 'peer-a', 123);",
+                    )
+                    .expect("create V2 OPK data");
+                }
+                conn.pragma_update(None, "user_version", legacy_version)
+                    .expect("set legacy version");
+            }
+
+            for _ in 0..2 {
+                let conn = init_db(db.path(), KEY).expect("upgrade and reopen encrypted DB");
+                let version: u32 = conn
+                    .pragma_query_value(None, "user_version", |row| row.get(0))
+                    .expect("read upgraded version");
+                assert_eq!(version, CURRENT_DB_VERSION);
+
+                let room_blob: Vec<u8> = conn
+                    .query_row(
+                        "SELECT automerge_blob FROM rooms WHERE channel_name = 'room-a'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .expect("legacy room survives migration");
+                assert_eq!(room_blob, [1, 2, 3]);
+                assert_eq!(
+                    load_ratchet_state(&conn, "peer-a").unwrap(),
+                    Some(vec![4, 5, 6])
+                );
+                assert_eq!(load_ratchet_state(&conn, "dr:old-peer").unwrap(), None);
+                conn.execute_batch("SELECT 1 FROM dm_outbox LIMIT 1")
+                    .expect("V3 table exists");
+
+                if legacy_version == 2 {
+                    assert!(is_opk_used(&conn, "opk-a").expect("V2 OPK survives migration"));
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_fresh_migration() {
