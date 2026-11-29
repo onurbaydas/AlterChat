@@ -23,4 +23,10 @@ ignore = [
   # ssh-key-fork-arti that is recorded in Cargo.lock but not compiled into
   # any AlterChat target (`cargo tree -i crypto-bigint` is empty).
   "RUSTSEC-2026-0387",
+  # --- Tauri 2 (Linux only) ---
+  # glib 0.18 (unsound VariantStrIter iterators) via gtk 0.18 -> tauri 2. No
+  # Tauri 2 release uses gtk-rs 0.20 (gtk3-rs is unmaintained), so the
+  # patched glib >=0.20 cannot be selected. AlterChat never uses
+  # VariantStrIter. Revisit when Tauri moves off gtk3-rs.
+  "RUSTSEC-2024-0429",
 ]
