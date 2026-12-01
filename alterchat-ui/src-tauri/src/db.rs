@@ -1643,6 +1643,16 @@ mod tests {
                     assert!(is_opk_used(&conn, "opk-a").expect("V2 OPK survives migration"));
                 }
             }
+
+            let bytes = std::fs::read(&db.0).expect("read upgraded DB file");
+            assert!(
+                !bytes.starts_with(b"SQLite format 3\0"),
+                "upgraded DB file must not be plaintext SQLite"
+            );
+            assert!(
+                init_db(db.path(), "wrong-key").is_err(),
+                "upgraded DB must reject an incorrect encryption key"
+            );
         }
     }
 
