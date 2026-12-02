@@ -21,10 +21,12 @@ updates:
     open-pull-requests-limit: 5
     labels: ["dependencies", "javascript"]
     groups:
-      npm-minor:
-        update-types: ["minor", "patch"]
+      # Listed first so @tauri-apps/* never lands in npm-minor: those packages
+      # must move together with the Rust crates (scripts/check_tauri_versions.py).
       tauri:
         patterns: ["@tauri-apps/*"]
+      npm-minor:
+        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
