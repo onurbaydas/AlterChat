@@ -40,3 +40,7 @@ updates:
     schedule:
       interval: monthly
     labels: ["dependencies", "docker"]
+    ignore:
+      # The image must match rust-toolchain.toml; bump both together by hand.
+      - dependency-name: "rust"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
