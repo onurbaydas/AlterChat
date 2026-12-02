@@ -26,7 +26,9 @@ pub fn init_tracing() {
 
 pub fn calculate_system_capacity() -> u32 {
     use sysinfo::System;
-    let mut sys = System::new_all();
+    let Ok(mut sys) = System::new_all() else {
+        return 0;
+    };
     sys.refresh_all();
     let memory_gb = sys.total_memory() / (1024 * 1024 * 1024);
     let cpu_cores = sys.cpus().len() as u64;

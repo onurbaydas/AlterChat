@@ -558,7 +558,9 @@ fn current_millis() -> i64 {
 
 fn my_capacity_score() -> u32 {
     use sysinfo::System;
-    let mut sys = System::new_all();
+    let Ok(mut sys) = System::new_all() else {
+        return 0;
+    };
     sys.refresh_all();
     let mem_gb = sys.total_memory() / 1024 / 1024;
     let cores = sys.cpus().len() as u64;

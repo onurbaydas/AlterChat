@@ -170,7 +170,7 @@ pub async fn import_profile_config(
 #[tauri::command]
 pub async fn get_capacity_score() -> Result<u32, String> {
     use sysinfo::System;
-    let mut sys = System::new_all();
+    let mut sys = System::new_all().map_err(|e| e.to_string())?;
     sys.refresh_all();
 
     // Simple heuristic: Total Memory (GB) * 10 + CPU Cores * 50
