@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import bunkerRat from "../assets/bunker-rat.svg";
 import { detectLang, saveLang, strings, type Lang } from "../i18n";
 
@@ -266,6 +267,17 @@ export function OnboardingWizard({ onComplete, lang: langProp, onLangChange }: O
 
   const [openPassword, setOpenPassword] = useState("");
   const [openError, setOpenError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    const unlisten = listen<string>("onion-ready", (e) => {
+      if (active && e.payload) setInviteLink(e.payload);
+    });
+    return () => {
+      active = false;
+      unlisten.then((f) => f());
+    };
+  }, []);
 
   const toggleLang = () => {
     const next: Lang = lang === "tr" ? "en" : "tr";

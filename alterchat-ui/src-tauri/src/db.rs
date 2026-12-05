@@ -1494,8 +1494,9 @@ pub fn load_known_peers(conn: &Connection) -> Result<Vec<(String, String)>> {
 
 pub fn cleanup_old_peers(conn: &Connection, max_age_ms: i64) -> Result<()> {
     let cutoff = now_ms() - max_age_ms;
+    // Keep saved friends' rendezvous/onion addresses across long offline gaps.
     conn.execute(
-        "DELETE FROM known_peers WHERE last_seen < ?1",
+        "DELETE FROM known_peers WHERE last_seen < ?1 AND peer_id NOT IN (SELECT peer_id FROM friends)",
         params![cutoff],
     )?;
     Ok(())

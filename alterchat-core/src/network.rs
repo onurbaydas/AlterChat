@@ -132,6 +132,10 @@ pub enum TransportPreference {
     Tor,
 }
 
+fn default_onion_service_enabled() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct NetworkPrivacyConfig {
     pub proxy_mode: ProxyMode,
@@ -144,6 +148,15 @@ pub struct NetworkPrivacyConfig {
     pub relay_fallback_enabled: bool,
     pub publish_capabilities: bool,
     pub protocol_versions: Vec<String>,
+    /// Profile-isolated directory (`<profile_dir>/tor`) for Arti state, cache,
+    /// and persistent v3 onion-service keys. Kept inside the profile folder so
+    /// amnesic cleanup and panic wipe remove all Tor state too.
+    #[serde(default)]
+    pub tor_data_dir: Option<PathBuf>,
+    /// Host and dial `.onion` addresses via embedded Arti so peers on separate
+    /// networks can connect by exchanging invite codes with zero bootstrap servers.
+    #[serde(default = "default_onion_service_enabled")]
+    pub onion_service_enabled: bool,
 }
 
 impl Default for NetworkPrivacyConfig {
@@ -160,6 +173,8 @@ impl Default for NetworkPrivacyConfig {
             relay_fallback_enabled: true,
             publish_capabilities: true,
             protocol_versions: vec!["/alterchat/p2p/1.0.0".to_string()],
+            tor_data_dir: None,
+            onion_service_enabled: true,
         }
     }
 }
@@ -321,11 +336,19 @@ pub async fn create_swarm(
             .build();
         Ok(swarm)
     } else if tor_mode {
-        let tor_transport = libp2p_community_tor::TorTransport::bootstrapped().await?;
+        let tor_transport = if let Some(ref tor_dir) = config.tor_data_dir {
+            libp2p_community_tor::TorTransport::from_directories(
+                &tor_dir.join("state"),
+                &tor_dir.join("cache"),
+                libp2p_community_tor::AddressConversion::DnsOnly,
+            )
+            .map_err(|e| format!("Tor transport init failed: {e}"))?
+        } else {
+            libp2p_community_tor::TorTransport::bootstrapped().await?
+        };
 
-        // Tor dialer plus relay circuits on top of it: a Tor user has no
-        // listener, so a circuit reservation on a relay (reached through
-        // Tor) is the only way other peers can reach them.
+        // Tor transport (both outbound dialer and v3 onion-service listener) plus
+        // relay circuits over Tor. Never opens clearnet TCP/QUIC listeners or mDNS.
         let swarm = libp2p::SwarmBuilder::with_existing_identity(keypair)
             .with_tokio()
             .with_other_transport(
@@ -350,7 +373,11 @@ pub async fn create_swarm(
         Ok(swarm)
     } else if matches!(config.transport_preference, TransportPreference::Quic) {
         // QUIC preferred, TCP kept so TCP-only bootstrap nodes stay reachable.
-        let swarm = libp2p::SwarmBuilder::with_existing_identity(keypair.clone())
+        // When `tor_data_dir` is set and `onion_service_enabled` is true, also attach
+        // an OnionOnly Arti transport so peers can connect directly via `.onion` invite
+        // codes without needing any bootstrap server or leaking clearnet traffic to Tor.
+        let onion_transport = maybe_onion_transport(&config);
+        let builder = libp2p::SwarmBuilder::with_existing_identity(keypair.clone())
             .with_tokio()
             .with_tcp(
                 tcp::Config::default(),
@@ -363,14 +390,31 @@ pub async fn create_swarm(
                     .upgrade(libp2p::core::upgrade::Version::V1Lazy)
                     .authenticate(noise::Config::new(key).unwrap())
                     .multiplex(yamux::Config::default())
-            })?
-            .with_behaviour(|_| behaviour)?
-            .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
-            .build();
+            })?;
+        let swarm = if let Some(tor_transport) = onion_transport {
+            builder
+                .with_other_transport(
+                    |key| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+                        Ok(tor_transport
+                            .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                            .authenticate(noise::Config::new(key)?)
+                            .multiplex(yamux::Config::default()))
+                    },
+                )?
+                .with_behaviour(|_| behaviour)?
+                .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
+                .build()
+        } else {
+            builder
+                .with_behaviour(|_| behaviour)?
+                .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
+                .build()
+        };
         Ok(swarm)
     } else {
-        // Direct transport
-        let mut swarm = libp2p::SwarmBuilder::with_existing_identity(keypair.clone())
+        // Direct transport (+ optional OnionOnly Arti transport for serverless `.onion` peer dialing)
+        let onion_transport = maybe_onion_transport(&config);
+        let builder = libp2p::SwarmBuilder::with_existing_identity(keypair.clone())
             .with_tokio()
             .with_tcp(
                 tcp::Config::default(),
@@ -383,10 +427,26 @@ pub async fn create_swarm(
                     .upgrade(libp2p::core::upgrade::Version::V1Lazy)
                     .authenticate(noise::Config::new(key).unwrap())
                     .multiplex(yamux::Config::default())
-            })?
-            .with_behaviour(|_| behaviour)?
-            .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
-            .build();
+            })?;
+        let mut swarm = if let Some(tor_transport) = onion_transport {
+            builder
+                .with_other_transport(
+                    |key| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+                        Ok(tor_transport
+                            .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                            .authenticate(noise::Config::new(key)?)
+                            .multiplex(yamux::Config::default()))
+                    },
+                )?
+                .with_behaviour(|_| behaviour)?
+                .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
+                .build()
+        } else {
+            builder
+                .with_behaviour(|_| behaviour)?
+                .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
+                .build()
+        };
 
         // Bootstrap node'larına bağlan (topluluk + kullanıcı + DNS seed)
         for addr_str in effective_bootstrap_addrs(&config.bootstrap_addrs) {
@@ -407,6 +467,26 @@ pub async fn create_swarm(
         let _ = save_known_peers(&persisted, &peers_path);
 
         Ok(swarm)
+    }
+}
+
+fn maybe_onion_transport(
+    config: &NetworkPrivacyConfig,
+) -> Option<libp2p_community_tor::TorTransport> {
+    if !config.onion_service_enabled {
+        return None;
+    }
+    let tor_dir = config.tor_data_dir.as_deref()?;
+    match libp2p_community_tor::TorTransport::from_directories(
+        &tor_dir.join("state"),
+        &tor_dir.join("cache"),
+        libp2p_community_tor::AddressConversion::OnionOnly,
+    ) {
+        Ok(t) => Some(t),
+        Err(err) => {
+            tracing::warn!(%err, "Embedded onion transport unavailable; continuing without .onion");
+            None
+        }
     }
 }
 
@@ -617,5 +697,70 @@ mod tests {
         let path = std::env::temp_dir().join("alterchat_nonexistent_peers.json");
         let loaded = load_known_peers(&path);
         assert!(loaded.is_empty(), "missing file should return empty vec");
+    }
+
+    #[tokio::test]
+    async fn create_swarm_direct_with_onion_is_non_blocking_and_dual_transport() {
+        let dir = std::env::temp_dir().join(format!(
+            "alterchat_direct_onion_test_{}",
+            std::process::id()
+        ));
+        let cfg = NetworkPrivacyConfig {
+            tor_data_dir: Some(dir.clone()),
+            onion_service_enabled: true,
+            mdns_enabled: false,
+            ..NetworkPrivacyConfig::default()
+        };
+        let mut swarm = create_swarm(Keypair::generate_ed25519(), cfg)
+            .await
+            .expect("direct swarm with onion transport must start offline");
+        assert!(
+            swarm
+                .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
+                .is_ok(),
+            "direct swarm must still listen on TCP"
+        );
+        let onion_listener = swarm
+            .listen_on(libp2p_community_tor::ONION_LISTEN_ADDR.parse().unwrap())
+            .expect("direct swarm must accept sentinel onion listen addr");
+        swarm.remove_listener(onion_listener);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn create_swarm_tor_mode_rejects_clearnet_and_allows_onion_listener() {
+        let dir = std::env::temp_dir().join(format!(
+            "alterchat_tor_mode_onion_test_{}",
+            std::process::id()
+        ));
+        let cfg = NetworkPrivacyConfig {
+            proxy_mode: ProxyMode::Tor,
+            tor_data_dir: Some(dir.clone()),
+            mdns_enabled: true,
+            relay_enabled: true,
+            ..NetworkPrivacyConfig::default()
+        };
+        let mut swarm = create_swarm(Keypair::generate_ed25519(), cfg)
+            .await
+            .expect("tor swarm with profile tor dir must start non-blocking");
+        assert!(!swarm.behaviour().mdns.is_enabled());
+        assert!(!swarm.behaviour().relay_server.is_enabled());
+        assert!(
+            swarm
+                .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
+                .is_err(),
+            "tor mode must never listen on clearnet TCP"
+        );
+        assert!(
+            swarm
+                .listen_on("/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap())
+                .is_err(),
+            "tor mode must never listen on clearnet QUIC"
+        );
+        let onion_listener = swarm
+            .listen_on(libp2p_community_tor::ONION_LISTEN_ADDR.parse().unwrap())
+            .expect("tor mode must accept sentinel onion listen addr");
+        swarm.remove_listener(onion_listener);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

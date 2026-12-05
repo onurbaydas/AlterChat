@@ -46,6 +46,7 @@ pub async fn add_friend(
     peer_id: String,
     nickname: String,
     offline_pubkey: Option<String>,
+    connect_addrs: Option<Vec<String>>,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     state
@@ -54,6 +55,7 @@ pub async fn add_friend(
             peer_id,
             nickname,
             offline_pubkey,
+            connect_addrs: connect_addrs.unwrap_or_default(),
         })
         .await
         .map_err(|e| e.to_string())?;

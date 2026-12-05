@@ -124,6 +124,7 @@ pub enum AppCommand {
         peer_id: String,
         nickname: String,
         offline_pubkey: Option<String>,
+        connect_addrs: Vec<String>,
     },
     RemoveFriend {
         peer_id: String,
@@ -168,6 +169,8 @@ pub struct AppState {
     keypair: tokio::sync::Mutex<Option<libp2p::identity::Keypair>>,
     pub peer_id: tokio::sync::Mutex<Option<String>>,
     pub offline_pubkey: tokio::sync::Mutex<Option<String>>,
+    /// Profile's live Arti v3 `.onion` multiaddr (`/dns/<hsid>.onion/tcp/4001/p2p/<peer_id>`).
+    pub onion_addr: tokio::sync::Mutex<Option<String>>,
     /// transfer_id -> path of files received this session (for opening).
     pub received_files: std::sync::Mutex<HashMap<String, PathBuf>>,
 }
@@ -830,6 +833,7 @@ pub fn run() {
             keypair: tokio::sync::Mutex::new(None),
             peer_id: tokio::sync::Mutex::new(None),
             offline_pubkey: tokio::sync::Mutex::new(None),
+            onion_addr: tokio::sync::Mutex::new(None),
             received_files: std::sync::Mutex::new(HashMap::new()),
         })
         .invoke_handler(tauri::generate_handler![
@@ -846,6 +850,7 @@ pub fn run() {
             commands::auth::panic_wipe, commands::auth::panic_wipe_all, commands::auth::login_profile,
             // Yeni komutlar (#5 Safety, #6 QR, #9/#14 Vault, #11 Anon, #4 Revoke, #21 System)
             commands::settings::get_safety_number, commands::settings::get_peer_uri,
+            commands::settings::parse_connect_uri,
             commands::settings::export_vault_encrypted, commands::settings::import_vault_encrypted,
             commands::settings::revoke_invite_global, commands::settings::join_anonymous_channel,
             commands::system::get_network_status, commands::system::get_crypto_capabilities,
@@ -878,6 +883,7 @@ pub fn run() {
                 let mut msg_delay_enabled = true;
                 let mut mdns_enabled = true;
                 let mut runtime_config = FullConfig::default();
+                let mut active_proxy_mode = network::ProxyMode::Direct;
                 let mut rate_buckets: HashMap<String, VecDeque<i64>> = HashMap::new();
                 // #16 PoW ban listesi: 3 başarısız PoW → peer yasaklanır
                 let mut pow_ban = alterchat_core::traffic::PowBanList::new();
@@ -904,10 +910,40 @@ pub fn run() {
                                 emit_nat_notices(&app_handle, n.tick(s, now));
                                 // Find friends' (possibly relayed) addresses in the DHT.
                                 if let Some(conn) = &conn_opt {
-                                    let friends = db::get_friends(conn).unwrap_or_default().into_iter()
+                                    let unblocked_friends: Vec<db::Friend> = db::get_friends(conn)
+                                        .unwrap_or_default()
+                                        .into_iter()
                                         .filter(|f| !f.blocked)
+                                        .collect();
+                                    let friend_pids = unblocked_friends
+                                        .iter()
                                         .filter_map(|f| f.peer_id.parse::<PeerId>().ok());
-                                    n.lookup_peers(s, friends, now);
+                                    n.lookup_peers(s, friend_pids, now);
+                                    // Re-dial disconnected friends' saved addresses (e.g. .onion)
+                                    // so zero-bootstrap peers reconnect automatically.
+                                    if let Ok(known) = db::load_known_peers(conn) {
+                                        for friend in &unblocked_friends {
+                                            let Ok(pid) = friend.peer_id.parse::<PeerId>() else {
+                                                continue;
+                                            };
+                                            if s.is_connected(&pid) {
+                                                continue;
+                                            }
+                                            for (kp_id, addr_str) in &known {
+                                                if kp_id != &friend.peer_id {
+                                                    continue;
+                                                }
+                                                if let Ok(addr) = addr_str.parse::<libp2p::Multiaddr>() {
+                                                    if alterchat_core::connect_uri::addr_allowed_in_mode(
+                                                        &addr,
+                                                        &active_proxy_mode,
+                                                    ) {
+                                                        let _ = s.dial(addr);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             if let Some(ref mut s) = swarm {
@@ -997,6 +1033,7 @@ pub fn run() {
                                     let state = app_handle.state::<AppState>();
                                     *state.peer_id.lock().await = Some(my_peer_id.clone());
                                     *state.offline_pubkey.lock().await = Some(my_offline_pubkey.clone());
+                                    *state.onion_addr.lock().await = None;
                                 }
 
                                 let full_config = load_full_config(&conn);
@@ -1013,6 +1050,10 @@ pub fn run() {
                                 } else {
                                     network::ProxyMode::Direct
                                 };
+                                let tor_data_dir = PathBuf::from(&db_path)
+                                    .parent()
+                                    .map(|p| p.join("tor"));
+                                active_proxy_mode = proxy_mode.clone();
                                 let network_config = network::NetworkPrivacyConfig {
                                     proxy_mode,
                                     transport_preference: match full_config.transport_preference.as_str() {
@@ -1028,6 +1069,8 @@ pub fn run() {
                                     relay_fallback_enabled: full_config.relay_fallback_enabled,
                                     publish_capabilities: full_config.publish_capabilities,
                                     protocol_versions: vec!["/alterchat/p2p/1.0.0".to_string()],
+                                    tor_data_dir,
+                                    onion_service_enabled: true,
                                 };
                                 swarm = None;
                                 nat = None;
@@ -1053,11 +1096,16 @@ pub fn run() {
                                     let conn = &conn;
                                     // 7 günden eski peer'ları temizle
                                     let _ = db::cleanup_old_peers(conn, 7 * 24 * 60 * 60 * 1000);
-                                    // Önceki oturumdan bilinen peer'lara bağlan
+                                    // Önceki oturumdan bilinen peer'lara bağlan (gizlilik moduna uygun olanlar)
                                     if let Ok(known) = db::load_known_peers(conn) {
                                         for (_, addr_str) in known {
                                             if let Ok(addr) = addr_str.parse::<libp2p::Multiaddr>() {
-                                                let _ = new_swarm.dial(addr);
+                                                if alterchat_core::connect_uri::addr_allowed_in_mode(
+                                                    &addr,
+                                                    &network_config.proxy_mode,
+                                                ) {
+                                                    let _ = new_swarm.dial(addr);
+                                                }
                                             }
                                         }
                                     }
@@ -1116,11 +1164,29 @@ pub fn run() {
                                 match (&network_config.proxy_mode, &network_config.transport_preference) {
                                     (alterchat_core::network::ProxyMode::Direct, alterchat_core::network::TransportPreference::Tcp) => {
                                         let _ = new_swarm.listen_on("/ip4/0.0.0.0/tcp/0".parse().unwrap());
+                                        let _ = new_swarm.listen_on(
+                                            alterchat_core::libp2p_community_tor::ONION_LISTEN_ADDR
+                                                .parse()
+                                                .unwrap(),
+                                        );
                                     }
-                                    // Never listen in Tor/SOCKS5/I2P mode (outbound-only).
                                     (alterchat_core::network::ProxyMode::Direct, alterchat_core::network::TransportPreference::Quic) => {
                                         let _ = new_swarm.listen_on("/ip4/0.0.0.0/udp/0/quic-v1".parse().unwrap());
+                                        let _ = new_swarm.listen_on(
+                                            alterchat_core::libp2p_community_tor::ONION_LISTEN_ADDR
+                                                .parse()
+                                                .unwrap(),
+                                        );
                                     }
+                                    // Tor mode: never open clearnet TCP/QUIC; host only an Arti v3 onion service.
+                                    (alterchat_core::network::ProxyMode::Tor, _) => {
+                                        let _ = new_swarm.listen_on(
+                                            alterchat_core::libp2p_community_tor::ONION_LISTEN_ADDR
+                                                .parse()
+                                                .unwrap(),
+                                        );
+                                    }
+                                    // SOCKS5 / I2P modes remain strictly outbound-only.
                                     _ => {}
                                 }
                                 emit_nat_notices(&app_handle, nat_state.start());
@@ -1363,9 +1429,25 @@ pub fn run() {
                                     }
                                 }
                             }
-                            AppCommand::AddFriend { peer_id, nickname, offline_pubkey } => {
+                            AppCommand::AddFriend { peer_id, nickname, offline_pubkey, connect_addrs } => {
                                 if let Some(conn) = &conn_opt {
                                     let _ = db::add_friend(conn, &peer_id, &nickname, offline_pubkey.as_deref());
+                                    if let Ok(target_pid) = peer_id.parse::<PeerId>() {
+                                        let ts = current_millis();
+                                        for raw in connect_addrs {
+                                            if let Ok(parsed) = raw.parse::<libp2p::Multiaddr>() {
+                                                if let Ok(bound) = alterchat_core::connect_uri::validate_and_bind_multiaddr(parsed, target_pid) {
+                                                    let _ = db::save_known_peer(conn, &peer_id, &bound.to_string(), ts);
+                                                    if let Some(s) = &mut swarm {
+                                                        s.behaviour_mut().kademlia.add_address(&target_pid, bound.clone());
+                                                        if alterchat_core::connect_uri::addr_allowed_in_mode(&bound, &active_proxy_mode) {
+                                                            let _ = s.dial(bound);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             AppCommand::RemoveFriend { peer_id } => {
@@ -1976,10 +2058,10 @@ pub fn run() {
                                         s.behaviour_mut().kademlia.add_address(&peer_id, addr.clone());
                                         // PEX: peer adresini SQLite'a kaydet (gelecek oturumlar için)
                                         if let Some(conn) = &conn_opt {
-                                            let ts = std::time::SystemTime::now()
-                                                .duration_since(std::time::UNIX_EPOCH)
-                                                .unwrap_or_default().as_millis() as i64;
-                                            let _ = db::save_known_peer(conn, &peer_id.to_string(), &addr.to_string(), ts);
+                                            if let Ok(bound) = alterchat_core::connect_uri::validate_and_bind_multiaddr(addr.clone(), peer_id) {
+                                                let ts = current_millis();
+                                                let _ = db::save_known_peer(conn, &peer_id.to_string(), &bound.to_string(), ts);
+                                            }
                                         }
                                     }
                                     let _ = s.behaviour_mut().kademlia.bootstrap();
@@ -2007,6 +2089,25 @@ pub fn run() {
                                 // Record filtering is enabled: validate mailbox records before storing.
                                 if let Some(s) = &mut swarm {
                                     alterchat_core::mailbox::store_filtered_inbound(&mut s.behaviour_mut().kademlia, request, current_millis() as u64);
+                                }
+                            }
+                            SwarmEvent::NewListenAddr { address, .. } => {
+                                if alterchat_core::libp2p_community_tor::is_onion_multiaddr(&address) {
+                                    let full_onion = format!("{address}/p2p/{my_peer_id}");
+                                    {
+                                        let state = app_handle.state::<AppState>();
+                                        *state.onion_addr.lock().await = Some(full_onion.clone());
+                                    }
+                                    let full_uri = alterchat_core::connect_uri::format_connect_uri(
+                                        &my_peer_id,
+                                        if my_offline_pubkey.is_empty() {
+                                            None
+                                        } else {
+                                            Some(my_offline_pubkey.as_str())
+                                        },
+                                        &[full_onion],
+                                    );
+                                    let _ = app_handle.emit("onion-ready", full_uri);
                                 }
                             }
                             SwarmEvent::ConnectionEstablished { peer_id, num_established, .. } => {
