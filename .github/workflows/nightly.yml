@@ -1,0 +1,209 @@
+name: Nightly / Auto Packages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Prepare nightly release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    outputs:
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compute short SHA
+        id: meta
+        run: echo "short_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Update nightly tag and prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f nightly "${{ github.sha }}"
+          git push origin -f refs/tags/nightly
+
+          notes="Otomatik \`main\` derlemesi (\`${{ github.sha }}\`). Kararlı sürümler için [latest release](https://github.com/${{ github.repository }}/releases/latest) sayfasını kullanın."
+          title="AlterChat Nightly (${{ steps.meta.outputs.short_sha }})"
+
+          if gh release view nightly -R "${{ github.repository }}" >/dev/null 2>&1; then
+            for asset in $(gh release view nightly -R "${{ github.repository }}" --json assets -q '.assets[].name'); do
+              gh release delete-asset nightly "$asset" -R "${{ github.repository }}" --yes || true
+            done
+            gh release edit nightly -R "${{ github.repository }}" \
+              --title "$title" \
+              --notes "$notes" \
+              --prerelease
+          else
+            gh release create nightly -R "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "$title" \
+              --notes "$notes" \
+              --prerelease
+          fi
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: prepare
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: "--target universal-apple-darwin"
+            targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+          - platform: ubuntu-22.04
+            args: ""
+            targets: ""
+          - platform: windows-latest
+            args: ""
+            targets: ""
+    runs-on: ${{ matrix.platform }}
+    env:
+      MAC_CERT: ${{ secrets.APPLE_CERTIFICATE }}
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: alterchat-ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # 1.96.0
+        with:
+          toolchain: 1.96.0
+          targets: ${{ matrix.targets }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev patchelf
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Enable Apple code signing (only if configured)
+        if: runner.os == 'macOS' && env.MAC_CERT != ''
+        env:
+          C_PASS: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          C_IDENT: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          C_ID: ${{ secrets.APPLE_ID }}
+          C_PW: ${{ secrets.APPLE_PASSWORD }}
+          C_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          {
+            echo "APPLE_CERTIFICATE<<EOF_CERT"; echo "$MAC_CERT"; echo "EOF_CERT"
+            echo "APPLE_CERTIFICATE_PASSWORD=$C_PASS"
+            echo "APPLE_SIGNING_IDENTITY=$C_IDENT"
+            echo "APPLE_ID=$C_ID"
+            echo "APPLE_PASSWORD=$C_PW"
+            echo "APPLE_TEAM_ID=$C_TEAM"
+          } >> "$GITHUB_ENV"
+
+      - name: Import Windows certificate
+        if: runner.os == 'Windows' && env.WINDOWS_CERTIFICATE != ''
+        shell: pwsh
+        run: |
+          $env:WINDOWS_CERTIFICATE | Out-File -Encoding ascii certificate.txt
+          certutil -decode certificate.txt certificate.pfx
+          certutil -importpfx -p "$env:WINDOWS_CERTIFICATE_PASSWORD" certificate.pfx
+          Remove-Item certificate.txt, certificate.pfx
+
+      - name: Install frontend dependencies
+        working-directory: alterchat-ui
+        run: npm ci
+
+      - name: Normalise updater signing secrets
+        shell: bash
+        env:
+          RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          RAW_PASS: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RAW_KEY" ]; then
+            key=$(printf '%s' "$RAW_KEY" | tr -d '\r\n')
+            pass=$(printf '%s' "$RAW_PASS" | tr -d '\r\n')
+            echo "::add-mask::$key"
+            echo "::add-mask::$pass"
+            echo "TAURI_SIGNING_PRIVATE_KEY=$key" >> "$GITHUB_ENV"
+            echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$pass" >> "$GITHUB_ENV"
+            echo "EXTRA_TAURI_ARGS=" >> "$GITHUB_ENV"
+          else
+            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > alterchat-ui/src-tauri/tauri.unsigned.json
+            echo "EXTRA_TAURI_ARGS=--config src-tauri/tauri.unsigned.json" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build and upload Tauri bundles
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: alterchat-ui
+          args: ${{ matrix.args }} ${{ env.EXTRA_TAURI_ARGS }}
+          tagName: nightly
+          releaseName: "AlterChat Nightly (${{ needs.prepare.outputs.short_sha }})"
+          releaseDraft: false
+          prerelease: true
+          includeUpdaterJson: false
+
+  bootstrap:
+    name: Bootstrap node (linux x86_64)
+    runs-on: ubuntu-22.04
+    needs: prepare
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # 1.96.0
+        with:
+          toolchain: 1.96.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --release -p alterchat-bootstrap
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/alterchat-bootstrap dist/alterchat-bootstrap-linux-x86_64
+      - name: Upload to nightly release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload nightly dist/* -R "${{ github.repository }}" --clobber
+
+  checksums:
+    name: Nightly checksums
+    runs-on: ubuntu-22.04
+    needs: [build, bootstrap]
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p assets && cd assets
+          gh release download nightly -R "${{ github.repository }}" --pattern '*' --skip-existing
+          rm -f SHA256SUMS
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Upload SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload nightly assets/SHA256SUMS -R "${{ github.repository }}" --clobber
