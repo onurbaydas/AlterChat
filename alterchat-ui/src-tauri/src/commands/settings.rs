@@ -210,8 +210,8 @@ pub async fn get_safety_number(
 
 // ─── #6 QR / alterchat:// URI ────────────────────────────────────────────────
 
-/// Peer ID + pubkey'den `alterchat://connect?peer=...&pk=...` URI'si üretir.
-/// Bu URI QR koda dönüştürülebilir veya doğrudan paylaşılabilir.
+/// Peer ID + pubkey + (varsa) profil `.onion` adresinden `alterchat://connect?...` URI'si üretir.
+/// Hiçbir zaman kullanıcının yerel LAN veya ev IP'sini içermez.
 #[tauri::command]
 pub async fn get_peer_uri(state: tauri::State<'_, AppState>) -> Result<String, String> {
     let peer_id = state.peer_id.lock().await.clone().ok_or("Not logged in")?;
@@ -221,10 +221,25 @@ pub async fn get_peer_uri(state: tauri::State<'_, AppState>) -> Result<String, S
         .await
         .clone()
         .unwrap_or_default();
-    Ok(format!(
-        "alterchat://connect?peer={}&pk={}",
-        peer_id, pubkey
+    let onion = state.onion_addr.lock().await.clone();
+    let addrs: Vec<String> = onion.into_iter().collect();
+    Ok(alterchat_core::connect_uri::format_connect_uri(
+        &peer_id,
+        if pubkey.is_empty() {
+            None
+        } else {
+            Some(pubkey.as_str())
+        },
+        &addrs,
     ))
+}
+
+/// Yapıştırılan `alterchat://connect?...` kodunu ayrıştırır ve PeerId eşleşmesini doğrular.
+#[tauri::command]
+pub async fn parse_connect_uri(
+    uri: String,
+) -> Result<alterchat_core::connect_uri::ConnectUri, String> {
+    alterchat_core::connect_uri::parse_connect_uri(&uri)
 }
 
 // ─── #9/#14 Şifreli vault export/import (çoklu cihaz) ───────────────────────

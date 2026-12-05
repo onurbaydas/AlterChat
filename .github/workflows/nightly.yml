@@ -163,7 +163,7 @@ jobs:
           releaseName: "AlterChat Nightly (${{ needs.prepare.outputs.short_sha }})"
           releaseDraft: false
           prerelease: true
-          includeUpdaterJson: false
+          uploadUpdaterJson: false
 
   bootstrap:
     name: Bootstrap node (linux x86_64)

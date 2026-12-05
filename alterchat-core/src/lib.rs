@@ -1,3 +1,4 @@
+pub mod connect_uri;
 pub mod crdt;
 pub mod crypto;
 pub mod dm;
@@ -40,4 +41,5 @@ pub fn calculate_system_capacity() -> u32 {
 pub mod storage;
 pub mod traffic;
 pub use libp2p;
+pub use libp2p_community_tor;
 pub mod secure_storage;

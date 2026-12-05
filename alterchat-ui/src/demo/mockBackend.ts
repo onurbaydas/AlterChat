@@ -204,7 +204,18 @@ function handle(cmd: string, args: Args): unknown {
     // identity
     case "login_profile": return "demo-profile";
     case "get_peer_id": return MY_PEER_ID;
-    case "get_peer_uri": return `alterchat://connect?peer=${MY_PEER_ID}&pk=${MY_PUBKEY}`;
+    case "get_peer_uri":
+      return `alterchat://connect?peer=${MY_PEER_ID}&pk=${MY_PUBKEY}&addr=${encodeURIComponent(`/dns/demo234567234567234567234567234567234567234567234567abcd.onion/tcp/4001/p2p/${MY_PEER_ID}`)}`;
+    case "parse_connect_uri": {
+      const raw = String(a.uri ?? "").trim();
+      if (!raw.startsWith("alterchat://connect?")) throw new Error("URI must start with alterchat://connect?");
+      const params = new URLSearchParams(raw.slice("alterchat://connect?".length));
+      const peer_id = params.get("peer") || "";
+      if (!peer_id) throw new Error("Missing peer");
+      const offline_pubkey = params.get("pk") || null;
+      const addrs = params.getAll("addr").filter(Boolean);
+      return { peer_id, offline_pubkey, addrs };
+    }
     case "get_settings":
     case "get_full_config":
       return { ...config, nick: config.nick || "Misafir" };
