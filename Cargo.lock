@@ -115,7 +115,7 @@ dependencies = [
 name = "alterchat-core"
 version = "0.1.0"
 dependencies = [
- "aead 0.5.2",
+ "aead 0.6.1",
  "aes-gcm 0.10.3",
  "anyhow",
  "argon2",
