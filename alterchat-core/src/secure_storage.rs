@@ -130,34 +130,44 @@ pub fn decrypt_file_data(password: &str, data: &[u8]) -> Result<Vec<u8>, &'stati
 mod tests {
     use super::*;
 
-    fn test_secret(tag: &str) -> String {
-        format!("{tag}-{}", std::process::id())
+    fn random_test_secret() -> String {
+        let buf: [u8; 8] = random_array();
+        buf.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn test_salt(len: usize) -> Vec<u8> {
-        (0..len)
-            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(7))
-            .collect()
+    fn random_test_bytes(len: usize) -> Vec<u8> {
+        let mut out = vec![0u8; len];
+        crate::crypto::os_random(&mut out);
+        out
+    }
+
+    fn different_test_secret(avoid: &str) -> String {
+        loop {
+            let s = random_test_secret();
+            if s != avoid {
+                return s;
+            }
+        }
     }
 
     #[test]
     fn short_salt_is_rejected_instead_of_zero_key() {
-        let pass = test_secret("short");
-        let salt = test_salt(5);
+        let pass = random_test_secret();
+        let salt = random_test_bytes(5);
         assert!(derive_key(&pass, &salt).is_err());
     }
 
     #[test]
     fn truncated_salt_header_fails_decryption() {
-        let pass = test_secret("trunc");
-        let data = test_salt(10);
+        let pass = random_test_secret();
+        let data = random_test_bytes(10);
         assert!(decrypt_file_data(&pass, &data).is_err());
     }
 
     #[test]
     fn roundtrip() {
-        let pass = test_secret("rt");
-        let wrong = test_secret("wrong");
+        let pass = random_test_secret();
+        let wrong = different_test_secret(&pass);
         let blob = encrypt_file_data(&pass, b"hello");
         assert_eq!(decrypt_file_data(&pass, &blob).unwrap(), b"hello");
         assert!(decrypt_file_data(&wrong, &blob).is_err());
@@ -165,8 +175,8 @@ mod tests {
 
     #[test]
     fn kdf_profiles_derive_distinct_keys_and_standard_matches_default() {
-        let pass = test_secret("kdf");
-        let salt = test_salt(16);
+        let pass = random_test_secret();
+        let salt = random_test_bytes(16);
         let default_key = derive_key(&pass, &salt).unwrap();
         let std_key = derive_key_with_profile(&pass, &salt, KdfProfile::Standard).unwrap();
         let hardened_key = derive_key_with_profile(&pass, &salt, KdfProfile::Hardened).unwrap();
@@ -176,8 +186,8 @@ mod tests {
 
     #[test]
     fn hardened_blob_roundtrip_and_standard_backward_compat() {
-        let pass = test_secret("hard");
-        let wrong = test_secret("hard-wrong");
+        let pass = random_test_secret();
+        let wrong = different_test_secret(&pass);
         let std_blob = encrypt_file_data(&pass, b"std-secret");
         assert!(!std_blob.starts_with(HARDENED_BLOB_MAGIC));
         assert_eq!(decrypt_file_data(&pass, &std_blob).unwrap(), b"std-secret");

@@ -220,14 +220,14 @@ mod tests {
         d
     }
 
-    fn test_pass(prefix: &str) -> String {
-        format!("{prefix}-{:08x}", std::process::id())
+    fn random_test_pass() -> String {
+        hex::encode(random_bytes::<8>().unwrap())
     }
 
     #[test]
     fn create_then_open_same_profile() {
         let root = tmp_root("open");
-        let pass = test_pass("open");
+        let pass = random_test_pass();
         let a = resolve(&root, &pass, true, false).unwrap();
         let b = resolve(&root, &pass, false, false).unwrap();
         assert_eq!(a.dir, b.dir);
@@ -239,8 +239,11 @@ mod tests {
     #[test]
     fn wrong_password_does_not_create() {
         let root = tmp_root("wrong");
-        let pass = test_pass("right");
-        let wrong = test_pass("wrong");
+        let pass = random_test_pass();
+        let mut wrong = random_test_pass();
+        while wrong == pass {
+            wrong = random_test_pass();
+        }
         resolve(&root, &pass, true, false).unwrap();
         assert!(resolve(&root, &wrong, false, false).is_err());
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
@@ -251,7 +254,7 @@ mod tests {
     fn profile_dir_name_is_not_password_derived() {
         let r1 = tmp_root("r1");
         let r2 = tmp_root("r2");
-        let pass = test_pass("same");
+        let pass = random_test_pass();
         let a = resolve(&r1, &pass, true, false).unwrap();
         let b = resolve(&r2, &pass, true, false).unwrap();
         assert_ne!(a.dir.file_name(), b.dir.file_name());
@@ -263,7 +266,7 @@ mod tests {
     #[test]
     fn create_profile_rejects_short_password() {
         let root = tmp_root("short");
-        let short = String::from_iter(['x'; 5]);
+        let short = hex::encode(random_bytes::<3>().unwrap());
         let err = resolve(&root, &short, true, false).err().unwrap();
         assert!(err.contains("8"));
         let _ = std::fs::remove_dir_all(root);
