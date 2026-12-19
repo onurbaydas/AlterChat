@@ -440,25 +440,21 @@ mod tests {
             version: VAULT_EXPORT_VERSION,
         };
         let bytes = serde_json::to_vec(&payload).unwrap();
+        let pass = format!("vault-pass-{}", std::process::id());
+        let wrong_pass = format!("wrong-pass-{}", std::process::id());
         let encrypted = alterchat_core::secure_storage::encrypt_file_data_with_profile(
-            "strong-vault-pass",
+            &pass,
             &bytes,
             alterchat_core::secure_storage::KdfProfile::Hardened,
         );
         assert!(
-            alterchat_core::secure_storage::decrypt_file_data("wrong-password", &encrypted)
-                .is_err()
+            alterchat_core::secure_storage::decrypt_file_data(&wrong_pass, &encrypted).is_err()
         );
         let mut tampered = encrypted.clone();
         let last = tampered.len() - 1;
         tampered[last] ^= 0xFF;
-        assert!(
-            alterchat_core::secure_storage::decrypt_file_data("strong-vault-pass", &tampered)
-                .is_err()
-        );
-        let plain =
-            alterchat_core::secure_storage::decrypt_file_data("strong-vault-pass", &encrypted)
-                .unwrap();
+        assert!(alterchat_core::secure_storage::decrypt_file_data(&pass, &tampered).is_err());
+        let plain = alterchat_core::secure_storage::decrypt_file_data(&pass, &encrypted).unwrap();
 
         restore_vault_payload(&conn, &plain).unwrap();
         assert_eq!(
