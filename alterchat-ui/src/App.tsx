@@ -118,6 +118,7 @@ function App() {
   const [preferredSfuPeer, setPreferredSfuPeer] = useState("");
   const [acceptRelay, setAcceptRelay] = useState(false);
   const [experimentalMediaE2ee, setExperimentalMediaE2ee] = useState(false);
+  const [mediaE2eeDegraded, setMediaE2eeDegraded] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'identity'|'network'|'privacy'|'rooms'|'storage'|'media'|'advanced'|'about'>('identity');
   const [appVersion, setAppVersion] = useState<string>("0.1.0");
   const [friendIdInput, setFriendIdInput] = useState("");
@@ -591,10 +592,13 @@ function App() {
               receiverStreams.readable.pipeThrough(decryptTransform).pipeTo(receiverStreams.writable);
             });
           } else {
+            setMediaE2eeDegraded(true);
             // Anahtar henüz mevcut değil — şifresiz geç (degraded mode)
             const passthrough = new TransformStream({ transform(chunk, controller) { controller.enqueue(chunk); } });
             receiverStreams.readable.pipeThrough(passthrough).pipeTo(receiverStreams.writable);
           }
+        } else {
+          setMediaE2eeDegraded(true);
         }
       }
 
@@ -691,9 +695,12 @@ function App() {
                   senderStreams.readable.pipeThrough(encryptTransform).pipeTo(senderStreams.writable);
                 });
               } else {
+                setMediaE2eeDegraded(true);
                 const passthrough = new TransformStream({ transform(chunk: any, controller) { controller.enqueue(chunk); } });
                 senderStreams.readable.pipeThrough(passthrough).pipeTo(senderStreams.writable);
               }
+            } else {
+              setMediaE2eeDegraded(true);
             }
           }
         });
@@ -744,6 +751,7 @@ function App() {
     setInCall(false);
     setCallType(null);
     setIncomingCalls([]);
+    setMediaE2eeDegraded(false);
   };
 
   // --- Actions ---
@@ -1766,6 +1774,28 @@ function App() {
       {/* #9/#14 Vault Export Modal */}
       {showVaultExport && (
         <VaultExport onClose={() => setShowVaultExport(false)} lang={lang} />
+      )}
+
+      {/* WebRTC Media E2EE Degraded-Mode Warning */}
+      {inCall && experimentalMediaE2ee && mediaE2eeDegraded && (
+        <div
+          role="alert"
+          style={{
+            position: 'fixed',
+            bottom: 12,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 1200,
+            background: 'var(--bg-secondary, #2a1f0d)',
+            color: 'var(--warning, #f59e0b)',
+            border: '1px solid var(--warning, #f59e0b)',
+            borderRadius: 6,
+            padding: '6px 12px',
+            fontSize: 12,
+          }}
+        >
+          ⚠ {t.mediaE2eeDegraded}
+        </div>
       )}
 
       {/* WebRTC Video Grid Overlay */}

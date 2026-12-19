@@ -45,6 +45,25 @@ pub async fn create_invite(
     Ok(token_json)
 }
 
+fn check_invite_issuer_trust(
+    conn: &rusqlite::Connection,
+    issuer_peer_id: &str,
+) -> Result<(), String> {
+    let min_trust_invite = db::load_setting(conn, "min_trust_invite")
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+    if let Ok(settings) = db::get_peer_settings(conn, issuer_peer_id) {
+        if settings.blocked || settings.trust_level < min_trust_invite {
+            return Err("Invite issuer is blocked or below trust threshold".to_string());
+        }
+    } else if min_trust_invite > 0 {
+        return Err("Invite issuer does not meet trust threshold".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn accept_invite(
     token_json: String,
@@ -68,18 +87,7 @@ pub async fn accept_invite(
     let key = key_guard.as_ref().ok_or("Not logged in")?;
     let conn = db::init_db(path, key).map_err(|e| e.to_string())?;
 
-    let min_trust_invite = db::load_setting(&conn, "min_trust_invite")
-        .ok()
-        .flatten()
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(0);
-    if let Ok(settings) = db::get_peer_settings(&conn, &token.issuer_peer_id) {
-        if settings.blocked || settings.trust_level < min_trust_invite {
-            return Err("Invite issuer is blocked or below trust threshold".to_string());
-        }
-    } else if min_trust_invite > 0 {
-        return Err("Invite issuer does not meet trust threshold".to_string());
-    }
+    check_invite_issuer_trust(&conn, &token.issuer_peer_id)?;
 
     let invite_id = alterchat_core::governance::invite_id(&token);
     if db::is_invite_globally_revoked(&conn, &invite_id).unwrap_or(false) {
@@ -151,11 +159,21 @@ pub async fn save_role(
     role: alterchat_core::governance::Role,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
+    let keypair = state.keypair.lock().await.clone().ok_or("Not logged in")?;
+    let my_peer_id = libp2p::PeerId::from(keypair.public()).to_string();
     let path_guard = state.db_path.lock().await;
     let path = path_guard.as_ref().ok_or("Not logged in")?;
     let key_guard = state.db_key.lock().await;
     let key = key_guard.as_ref().ok_or("Not logged in")?;
     let conn = db::init_db(path, key).map_err(|e| e.to_string())?;
+    if !room_action_allowed(
+        &conn,
+        &role.room_id,
+        &my_peer_id,
+        alterchat_core::governance::Permission::ManageRoles,
+    ) {
+        return Err("Manage roles permission denied".to_string());
+    }
     let role_json = serde_json::to_string(&role).map_err(|e| e.to_string())?;
     db::save_role(&conn, &role.room_id, &role.role_id, &role_json).map_err(|e| e.to_string())
 }
@@ -308,4 +326,65 @@ pub async fn list_permission_grants(
         .into_iter()
         .map(|json| serde_json::from_str(&json).map_err(|e| e.to_string()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn min_trust_invite_enforced_with_and_without_peer_row() {
+        let conn = db::init_db(":memory:", "test-key").unwrap();
+        let issuer = "12D3KooWUnknownIssuer";
+
+        // Default min_trust_invite is 0 -> unknown issuer allowed.
+        assert!(check_invite_issuer_trust(&conn, issuer).is_ok());
+
+        // Raising threshold to 1 -> unknown issuer without peer_settings row rejected.
+        db::save_setting(&conn, "min_trust_invite", "1").unwrap();
+        assert!(check_invite_issuer_trust(&conn, issuer).is_err());
+
+        // Explicit row meeting threshold is allowed; blocked or below threshold rejected.
+        db::save_peer_settings(
+            &conn,
+            &db::PeerSettings {
+                peer_id: issuer.to_string(),
+                trust_level: 2,
+                blocked: false,
+                muted: false,
+                rate_limit_per_minute: 30,
+                proof_of_work_required: false,
+            },
+        )
+        .unwrap();
+        assert!(check_invite_issuer_trust(&conn, issuer).is_ok());
+
+        db::save_peer_settings(
+            &conn,
+            &db::PeerSettings {
+                peer_id: issuer.to_string(),
+                trust_level: 0,
+                blocked: false,
+                muted: false,
+                rate_limit_per_minute: 30,
+                proof_of_work_required: false,
+            },
+        )
+        .unwrap();
+        assert!(check_invite_issuer_trust(&conn, issuer).is_err());
+
+        db::save_peer_settings(
+            &conn,
+            &db::PeerSettings {
+                peer_id: issuer.to_string(),
+                trust_level: 5,
+                blocked: true,
+                muted: false,
+                rate_limit_per_minute: 30,
+                proof_of_work_required: false,
+            },
+        )
+        .unwrap();
+        assert!(check_invite_issuer_trust(&conn, issuer).is_err());
+    }
 }

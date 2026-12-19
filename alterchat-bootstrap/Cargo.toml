@@ -9,4 +9,5 @@ publish = false
 
 [dependencies]
 libp2p = { version = "0.57.1", features = ["tcp", "quic", "noise", "yamux", "kad", "tokio", "macros", "ed25519", "identify", "ping", "relay"] }
+libp2p-connection-limits = "0.7.0"
 tokio = { version = "1.52.3", features = ["full"] }

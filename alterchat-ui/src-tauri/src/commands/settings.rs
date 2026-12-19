@@ -442,6 +442,13 @@ mod tests {
             alterchat_core::secure_storage::decrypt_file_data("wrong-password", &encrypted)
                 .is_err()
         );
+        let mut tampered = encrypted.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xFF;
+        assert!(
+            alterchat_core::secure_storage::decrypt_file_data("strong-vault-pass", &tampered)
+                .is_err()
+        );
         let plain =
             alterchat_core::secure_storage::decrypt_file_data("strong-vault-pass", &encrypted)
                 .unwrap();

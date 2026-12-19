@@ -23,6 +23,7 @@ const KEYPAIR_FILE: &str = "keypair.bin";
 const DB_SALT_FILE: &str = "db.salt";
 const DB_FILE: &str = "profile.db";
 const AMNESIC_PREFIX: &str = "alterchat-amnesic-";
+const MIN_PASSWORD_LEN: usize = 8;
 
 pub struct ResolvedProfile {
     pub dir: PathBuf,
@@ -114,6 +115,11 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn create_profile(root: &Path, password: &str) -> Result<ResolvedProfile, String> {
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(format!(
+            "Password must be at least {MIN_PASSWORD_LEN} characters"
+        ));
+    }
     let id = hex::encode(random_bytes::<16>()?);
     let dir = root.join(id);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create profile dir: {e}"))?;
@@ -178,9 +184,6 @@ pub fn resolve(
     if amnesic {
         return create_amnesic();
     }
-    if password.chars().count() < 8 {
-        return Err("Password must be at least 8 characters".to_string());
-    }
     std::fs::create_dir_all(root).map_err(|e| format!("Cannot create data dir: {e}"))?;
     set_private_dir_perms(root);
     match find_profile(root, password)? {
@@ -241,5 +244,13 @@ mod tests {
         assert_ne!(a.db_key, b.db_key, "per-profile salt must differ");
         let _ = std::fs::remove_dir_all(r1);
         let _ = std::fs::remove_dir_all(r2);
+    }
+
+    #[test]
+    fn create_profile_rejects_short_password() {
+        let root = tmp_root("short");
+        let err = resolve(&root, "short", true, false).err().unwrap();
+        assert!(err.contains("8"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

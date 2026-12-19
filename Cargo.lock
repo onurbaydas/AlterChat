@@ -73,6 +73,7 @@ name = "alterchat-bootstrap"
 version = "0.1.0"
 dependencies = [
  "libp2p",
+ "libp2p-connection-limits",
  "tokio",
 ]
 
@@ -92,6 +93,7 @@ dependencies = [
  "hmac 0.13.0",
  "libp2p",
  "libp2p-community-tor",
+ "libp2p-connection-limits",
  "ml-kem",
  "pbkdf2",
  "rand 0.10.5",
