@@ -21,6 +21,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 // ─── Sabitler ────────────────────────────────────────────────────────────────
 
+pub const DR_STATE_MAGIC: &[u8; 4] = b"ACDR";
+pub const DR_STATE_VERSION: u8 = 1;
+const MAX_DR_STATE_BYTES: u64 = 256 * 1024;
 const MAX_SKIP: u64 = 1000;
 /// Upper bound on stored skipped message keys across all chains.
 const MAX_SKIPPED_TOTAL: usize = 2000;
@@ -45,6 +48,34 @@ pub struct DrState {
     // Atlanan mesaj anahtarları (sırasız teslim için)
     #[zeroize(skip)]
     pub skipped: Vec<SkippedKey>,
+}
+
+impl DrState {
+    pub fn to_versioned_bytes(&self) -> Result<Vec<u8>, &'static str> {
+        let inner = bincode::serialize(self).map_err(|_| "Double Ratchet serialization failed")?;
+        let mut out = Vec::with_capacity(5 + inner.len());
+        out.extend_from_slice(DR_STATE_MAGIC);
+        out.push(DR_STATE_VERSION);
+        out.extend_from_slice(&inner);
+        Ok(out)
+    }
+
+    pub fn from_versioned_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.starts_with(DR_STATE_MAGIC) {
+            if bytes.len() < 5 {
+                return Err("Truncated Double Ratchet state header");
+            }
+            if bytes[4] != DR_STATE_VERSION {
+                return Err("Unsupported Double Ratchet state version");
+            }
+            crate::dm::decode_bounded(&bytes[5..], MAX_DR_STATE_BYTES)
+                .ok_or("Corrupted Double Ratchet state payload")
+        } else {
+            // Backward-compatible fallback for legacy unversioned blobs.
+            crate::dm::decode_bounded(bytes, MAX_DR_STATE_BYTES)
+                .ok_or("Corrupted legacy Double Ratchet state payload")
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -442,5 +473,24 @@ mod tests {
         let e1 = encrypt_with_ad(&mut alice, b"hi", b"ad-1").unwrap();
         assert!(decrypt_with_ad(&mut bob, &e1, b"ad-2").is_err());
         assert_eq!(decrypt_with_ad(&mut bob, &e1, b"ad-1").unwrap(), b"hi");
+    }
+
+    #[test]
+    fn test_versioned_state_roundtrip_legacy_and_unknown_version() {
+        let (alice, _) = make_pair();
+        let versioned = alice.to_versioned_bytes().unwrap();
+        assert_eq!(&versioned[..4], DR_STATE_MAGIC);
+        assert_eq!(versioned[4], DR_STATE_VERSION);
+        let decoded = DrState::from_versioned_bytes(&versioned).unwrap();
+        assert_eq!(decoded.root_key, alice.root_key);
+        assert_eq!(decoded.dh_send_pub, alice.dh_send_pub);
+
+        let legacy = bincode::serialize(&alice).unwrap();
+        let decoded_legacy = DrState::from_versioned_bytes(&legacy).unwrap();
+        assert_eq!(decoded_legacy.root_key, alice.root_key);
+
+        let mut future = versioned.clone();
+        future[4] = 99;
+        assert!(DrState::from_versioned_bytes(&future).is_err());
     }
 }

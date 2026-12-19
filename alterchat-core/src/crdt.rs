@@ -42,6 +42,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Maximum UTF-8 size of a message body.
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
+/// Soft/policy cap on room message count for compaction/auditing.
+pub const MAX_ROOM_MESSAGES: usize = 50_000;
 /// Maximum UTF-8 size of a nickname.
 pub const MAX_NICK_BYTES: usize = 128;
 /// Maximum size of a single Automerge change accepted from the network.
@@ -477,6 +479,40 @@ impl Room {
             .ok()
             .flatten()
             .and_then(|(v, _)| v.to_i64())
+    }
+
+    /// Removes messages whose explicit TTL (`ttl` seconds) has expired.
+    /// Returns the number of pruned messages.
+    pub fn prune_expired_messages(&mut self) -> usize {
+        let now = now_ms();
+        let expired_keys: Vec<String> = self
+            .doc
+            .keys(ROOT)
+            .filter_map(|key| {
+                if !key.starts_with(MSG_KEY_PREFIX) {
+                    return None;
+                }
+                let (value, _) = self.doc.get(ROOT, key.as_str()).ok().flatten()?;
+                let bytes = value.to_bytes()?;
+                let r = bincode_opts().deserialize::<Record<'_>>(bytes).ok()?;
+                if r.v != RECORD_VERSION {
+                    return None;
+                }
+                let ttl_sec = r.ttl?;
+                if ttl_sec > 0 && r.timestamp.saturating_add(ttl_sec.saturating_mul(1000)) <= now {
+                    Some(key)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut removed = 0usize;
+        for key in expired_keys {
+            if self.doc.delete(ROOT, key.as_str()).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     /// All messages sorted by (timestamp, id), each with its verification status.
@@ -995,5 +1031,34 @@ mod tests {
         let msgs = room.get_messages().unwrap();
         assert_eq!(msgs.len(), 1);
         assert!(!msgs[0].verified);
+    }
+
+    #[test]
+    fn prune_expired_messages_removes_only_expired() {
+        let key = kp();
+        let mut room = Room::new("prune".into(), None);
+        let past = now_ms() - 10_000;
+        let expired_rec = Record {
+            v: RECORD_VERSION,
+            peer_id: &key.public().to_peer_id().to_string(),
+            sender: "a",
+            text: "expired",
+            timestamp: past,
+            ttl: Some(1),
+            pubkey: &[],
+            sig: &[],
+        };
+        let bytes = bincode_opts().serialize(&expired_rec).unwrap();
+        room.doc
+            .put(ROOT, "m/expired-1", ScalarValue::Bytes(bytes))
+            .unwrap();
+        room.add_message(&key, "a", "keep-forever", None).unwrap();
+        room.add_message(&key, "a", "keep-ttl", Some(3600)).unwrap();
+
+        let removed = room.prune_expired_messages();
+        assert_eq!(removed, 1);
+        let remaining = room.get_messages().unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().all(|m| m.text != "expired"));
     }
 }
