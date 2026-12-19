@@ -351,7 +351,10 @@ function handle(cmd: string, args: Args): unknown {
     case "accept_file_offer":
     case "reject_file_offer":
     case "send_webrtc_signal":
+    case "revoke_invite_network":
       return null;
+    case "list_invites":
+      return [];
     case "open_received_file":
       throw strings(detectLang()).demoNoFs;
     default:

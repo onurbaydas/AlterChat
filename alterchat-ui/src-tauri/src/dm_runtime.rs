@@ -207,6 +207,10 @@ impl DmRuntime {
                 // Never publish a bundle whose secrets were not persisted.
                 return;
             }
+            if let Some(opk_sec) = &secrets.opk_secret {
+                let opk_key = format!("opk_sec_{}", hex::encode(bundle.signed_prekey));
+                let _ = db::save_setting(conn, &opk_key, &hex::encode(opk_sec));
+            }
             let _ = db::prune_signed_prekeys(conn, SPK_KEEP);
             tracing::info!("X3DH signed prekey rotated");
         }
@@ -596,13 +600,37 @@ impl DmRuntime {
             };
         }
         let current = load_session(conn, peer);
+        if current
+            .as_ref()
+            .is_none_or(|c| c.session_id != msg.session_id)
+        {
+            if let Some(init) = &msg.init {
+                if init.used_opk {
+                    if let Some(opk_pub) = init.opk_pub {
+                        if db::is_opk_used(conn, &hex::encode(opk_pub)).unwrap_or(false) {
+                            return Processed::rejected(false);
+                        }
+                    }
+                }
+            }
+        }
         let lookup = |spk: &[u8; 32]| {
             db::load_signed_prekey(conn, spk)
                 .ok()
                 .flatten()
-                .map(|(spk_secret, ml_kem_seed)| x3dh::SignedPreKeySecrets {
-                    spk_secret,
-                    ml_kem_seed,
+                .map(|(spk_secret, ml_kem_seed)| {
+                    let opk_key = format!("opk_sec_{}", hex::encode(spk));
+                    let opk_secret = db::load_setting(conn, &opk_key)
+                        .ok()
+                        .flatten()
+                        .filter(|h| h.len() == 64)
+                        .and_then(|h| hex::decode(h).ok())
+                        .and_then(|b| b.try_into().ok());
+                    x3dh::SignedPreKeySecrets {
+                        spk_secret,
+                        ml_kem_seed,
+                        opk_secret,
+                    }
                 })
         };
         let seen = |sid: &dm::SessionId| {
@@ -618,6 +646,16 @@ impl DmRuntime {
                 save_session(conn, peer, &session);
                 if new_session {
                     let _ = db::mark_dm_session_seen(conn, peer, &hex::encode(session.session_id));
+                    if let Some(init) = &msg.init {
+                        if init.used_opk {
+                            if let Some(opk_pub) = init.opk_pub {
+                                let _ = db::mark_opk_used(conn, &hex::encode(opk_pub), peer);
+                                let opk_key =
+                                    format!("opk_sec_{}", hex::encode(init.signed_prekey));
+                                let _ = db::save_setting(conn, &opk_key, "");
+                            }
+                        }
+                    }
                 }
                 let _ = db::record_dm_received(conn, peer, &id_hex);
                 if !plaintext.control {

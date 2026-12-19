@@ -30,7 +30,7 @@ pub struct PreKeyBundle {
     pub signed_prekey: [u8; 32],
     /// Ed25519 signature over `SPK_SIG_DOMAIN || identity_key || signed_prekey || created_at`.
     pub signed_prekey_sig: Vec<u8>,
-    /// One-time prekeys are not used; initiators ignore this field.
+    /// Optional one-time X25519 prekey for stronger forward secrecy on the first message.
     pub one_time_prekey: Option<[u8; 32]>,
     pub ml_kem_ek: Vec<u8>,
     /// Ed25519 signature over `KEM_SIG_DOMAIN || identity_key || ml_kem_ek`.
@@ -50,14 +50,18 @@ pub struct InitialMessage {
     pub signed_prekey: [u8; 32],
     pub ml_kem_ct: Vec<u8>,
     pub used_opk: bool,
+    /// Public OPK consumed by the initiator (used for responder lookup & replay marking).
+    #[serde(default)]
+    pub opk_pub: Option<[u8; 32]>,
 }
 
-/// Secret half of a signed prekey: X25519 signed-prekey secret and the
-/// 64-byte ML-KEM-768 decapsulation seed.
+/// Secret half of a signed prekey: X25519 signed-prekey secret, the
+/// 64-byte ML-KEM-768 decapsulation seed, and an optional X25519 OPK secret.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SignedPreKeySecrets {
     pub spk_secret: [u8; 32],
     pub ml_kem_seed: [u8; 64],
+    pub opk_secret: Option<[u8; 32]>,
 }
 
 /// Derives the X25519 X3DH identity secret from the Ed25519 identity seed.
@@ -146,12 +150,26 @@ fn checked_dh(secret: &StaticSecret, public: &X25519PublicKey) -> Result<[u8; 32
     Ok(*shared.as_bytes())
 }
 
-fn kdf_sk(dh1: &[u8; 32], dh2: &[u8; 32], dh3: &[u8; 32], ss_kem: &[u8]) -> [u8; 32] {
-    let mut ikm = zeroize::Zeroizing::new(Vec::with_capacity(16 + 96 + ss_kem.len()));
-    ikm.extend_from_slice(b"X3DH_MLKEM768_V1");
-    ikm.extend_from_slice(dh1);
-    ikm.extend_from_slice(dh2);
-    ikm.extend_from_slice(dh3);
+fn kdf_sk(
+    dh1: &[u8; 32],
+    dh2: &[u8; 32],
+    dh3: &[u8; 32],
+    dh4: Option<&[u8; 32]>,
+    ss_kem: &[u8],
+) -> [u8; 32] {
+    let mut ikm = zeroize::Zeroizing::new(Vec::with_capacity(20 + 128 + ss_kem.len()));
+    if let Some(d4) = dh4 {
+        ikm.extend_from_slice(b"X3DH_MLKEM768_OPK_V1");
+        ikm.extend_from_slice(dh1);
+        ikm.extend_from_slice(dh2);
+        ikm.extend_from_slice(dh3);
+        ikm.extend_from_slice(d4);
+    } else {
+        ikm.extend_from_slice(b"X3DH_MLKEM768_V1");
+        ikm.extend_from_slice(dh1);
+        ikm.extend_from_slice(dh2);
+        ikm.extend_from_slice(dh3);
+    }
     ikm.extend_from_slice(ss_kem);
     let hkdf = Hkdf::<Sha256>::new(None, &ikm);
     let mut okm = [0u8; 32];
@@ -190,7 +208,17 @@ pub fn initiate_x3dh(
     let dh1 = checked_dh(my_identity, &peer_spk)?;
     let dh2 = checked_dh(&my_ephemeral, &peer_ik)?;
     let dh3 = checked_dh(&my_ephemeral, &peer_spk)?;
-    let sk = kdf_sk(&dh1, &dh2, &dh3, ss_kem.as_slice());
+    let (dh4, used_opk, opk_pub) = if let Some(opk_bytes) = peer_bundle.one_time_prekey {
+        let peer_opk = X25519PublicKey::from(opk_bytes);
+        (
+            Some(checked_dh(&my_ephemeral, &peer_opk)?),
+            true,
+            Some(opk_bytes),
+        )
+    } else {
+        (None, false, None)
+    };
+    let sk = kdf_sk(&dh1, &dh2, &dh3, dh4.as_ref(), ss_kem.as_slice());
 
     let init_msg = InitialMessage {
         identity_key: *my_ik_pub.as_bytes(),
@@ -198,8 +226,8 @@ pub fn initiate_x3dh(
         ephemeral_key: *my_ek_pub.as_bytes(),
         signed_prekey: peer_bundle.signed_prekey,
         ml_kem_ct: ct.as_slice().to_vec(),
-        // One-time prekeys are not part of this protocol version.
-        used_opk: false,
+        used_opk,
+        opk_pub,
     };
 
     Ok((init_msg, sk))
@@ -244,11 +272,16 @@ pub fn generate_prekey_bundle(
         .to_bytes()
         .to_vec();
 
+    let mut opk_bytes = [0u8; 32];
+    rand::rng().fill(&mut opk_bytes);
+    let opk_secret = StaticSecret::from(opk_bytes);
+    let opk_pub = *X25519PublicKey::from(&opk_secret).as_bytes();
+
     let bundle = PreKeyBundle {
         identity_key: ik_pub,
         signed_prekey: spk_pub,
         signed_prekey_sig: spk_sig,
-        one_time_prekey: None,
+        one_time_prekey: Some(opk_pub),
         ml_kem_ek: ml_kem_ek_bytes,
         ml_kem_ek_sig,
         created_at,
@@ -256,7 +289,9 @@ pub fn generate_prekey_bundle(
     let secrets = SignedPreKeySecrets {
         spk_secret: *spk_secret.as_bytes(),
         ml_kem_seed: seed_bytes,
+        opk_secret: Some(*opk_secret.as_bytes()),
     };
+    opk_bytes.zeroize();
     spk_bytes.zeroize();
     seed_bytes.zeroize();
     (bundle, secrets)
@@ -289,9 +324,6 @@ pub fn receive_x3dh(
     ) {
         return Err("Invalid initiator identity signature");
     }
-    if init_msg.used_opk {
-        return Err("One-time prekeys are not supported");
-    }
     let spk_secret = StaticSecret::from(my_spk.spk_secret);
     if X25519PublicKey::from(&spk_secret).as_bytes() != &init_msg.signed_prekey {
         return Err("Handshake targets a different signed prekey");
@@ -302,6 +334,20 @@ pub fn receive_x3dh(
     let dh1 = checked_dh(&spk_secret, &peer_ik)?;
     let dh2 = checked_dh(my_identity, &peer_ek)?;
     let dh3 = checked_dh(&spk_secret, &peer_ek)?;
+    let dh4 = if init_msg.used_opk {
+        let Some(opk_sec_bytes) = my_spk.opk_secret else {
+            return Err("One-time prekey missing or already consumed");
+        };
+        let opk_secret = StaticSecret::from(opk_sec_bytes);
+        if let Some(expected_pub) = init_msg.opk_pub
+            && X25519PublicKey::from(&opk_secret).as_bytes() != &expected_pub
+        {
+            return Err("One-time prekey mismatch");
+        }
+        Some(checked_dh(&opk_secret, &peer_ek)?)
+    } else {
+        None
+    };
 
     let ct_array = init_msg
         .ml_kem_ct
@@ -311,7 +357,7 @@ pub fn receive_x3dh(
     let dk = ml_kem_dk_from_seed(&my_spk.ml_kem_seed);
     let ss_kem = dk.decapsulate(&ct_array);
 
-    Ok(kdf_sk(&dh1, &dh2, &dh3, ss_kem.as_slice()))
+    Ok(kdf_sk(&dh1, &dh2, &dh3, dh4.as_ref(), ss_kem.as_slice()))
 }
 
 #[cfg(test)]
@@ -427,5 +473,32 @@ mod tests {
         let derived = derive_x3dh_identity_secret(&p.ed_seed);
         assert_ne!(derived, p.ed_seed);
         assert_eq!(derived, derive_x3dh_identity_secret(&p.ed_seed));
+    }
+
+    #[test]
+    fn x3dh_roundtrip_with_opk_and_mismatch_rejection() {
+        let alice = party();
+        let bob = party();
+        let (bundle, bob_spk) = bundle_for(&bob);
+        assert!(bundle.one_time_prekey.is_some());
+        assert!(bob_spk.opk_secret.is_some());
+
+        let (init, alice_sk) =
+            initiate_x3dh(&alice.ik, &alice.ed_seed, &bundle, &bob.ed_pub).expect("initiate");
+        assert!(init.used_opk);
+        assert_eq!(init.opk_pub, bundle.one_time_prekey);
+
+        let bob_sk = receive_x3dh(&bob.ik, &bob_spk, &init, &alice.ed_pub).expect("receive");
+        assert_eq!(alice_sk, bob_sk);
+
+        // Consumed/missing OPK secret must fail.
+        let mut consumed = bob_spk.clone();
+        consumed.opk_secret = None;
+        assert!(receive_x3dh(&bob.ik, &consumed, &init, &alice.ed_pub).is_err());
+
+        // Mismatched OPK public key must fail.
+        let mut mismatched = init.clone();
+        mismatched.opk_pub = Some([0xAA; 32]);
+        assert!(receive_x3dh(&bob.ik, &bob_spk, &mismatched, &alice.ed_pub).is_err());
     }
 }
