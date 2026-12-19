@@ -6,7 +6,7 @@ use libp2p::request_response::ProtocolSupport;
 use libp2p::{
     PeerId, Swarm, dcutr, gossipsub, identify, kad, mdns, noise, relay, request_response,
     swarm::{NetworkBehaviour, behaviour::toggle::Toggle},
-    tcp, yamux,
+    tcp, upnp, yamux,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -136,6 +136,10 @@ fn default_onion_service_enabled() -> bool {
     true
 }
 
+fn default_upnp_enabled() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct NetworkPrivacyConfig {
     pub proxy_mode: ProxyMode,
@@ -157,6 +161,10 @@ pub struct NetworkPrivacyConfig {
     /// networks can connect by exchanging invite codes with zero bootstrap servers.
     #[serde(default = "default_onion_service_enabled")]
     pub onion_service_enabled: bool,
+    /// Optional UPnP port-mapping fast-path in Direct mode only.
+    /// Always disabled in Tor, SOCKS5, and I2P modes to prevent LAN/IP leaks.
+    #[serde(default = "default_upnp_enabled")]
+    pub upnp_enabled: bool,
 }
 
 impl Default for NetworkPrivacyConfig {
@@ -175,6 +183,7 @@ impl Default for NetworkPrivacyConfig {
             protocol_versions: vec!["/alterchat/p2p/1.0.0".to_string()],
             tor_data_dir: None,
             onion_service_enabled: true,
+            upnp_enabled: true,
         }
     }
 }
@@ -198,6 +207,7 @@ pub struct AlterChatBehaviour {
     /// Hole punching; disabled in Tor/SOCKS5/I2P mode, where every dial goes
     /// through the proxy and connections stay on the relay circuit.
     pub dcutr: Toggle<dcutr::Behaviour>,
+    pub upnp: Toggle<upnp::tokio::Behaviour>,
     pub connection_limits: libp2p_connection_limits::Behaviour,
 }
 
@@ -299,6 +309,8 @@ pub async fn create_swarm(
     );
     let (relay_transport, relay_client) = relay::client::new(local_peer_id);
     let dcutr = Toggle::from((!anonymised).then(|| dcutr::Behaviour::new(local_peer_id)));
+    let upnp =
+        Toggle::from((config.upnp_enabled && !anonymised).then(upnp::tokio::Behaviour::default));
 
     let connection_limits = libp2p_connection_limits::Behaviour::new(
         libp2p_connection_limits::ConnectionLimits::default()
@@ -318,6 +330,7 @@ pub async fn create_swarm(
         relay_server,
         relay_client,
         dcutr,
+        upnp,
         connection_limits,
     };
 
@@ -779,5 +792,51 @@ mod tests {
             .expect("tor mode must accept sentinel onion listen addr");
         swarm.remove_listener(onion_listener);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn create_swarm_upnp_enabled_in_direct_and_disabled_in_tor() {
+        let direct_on = create_swarm(
+            Keypair::generate_ed25519(),
+            NetworkPrivacyConfig {
+                proxy_mode: ProxyMode::Direct,
+                upnp_enabled: true,
+                onion_service_enabled: false,
+                mdns_enabled: false,
+                relay_enabled: false,
+                ..NetworkPrivacyConfig::default()
+            },
+        )
+        .await
+        .expect("direct swarm with upnp");
+        assert!(direct_on.behaviour().upnp.is_enabled());
+
+        let direct_off = create_swarm(
+            Keypair::generate_ed25519(),
+            NetworkPrivacyConfig {
+                proxy_mode: ProxyMode::Direct,
+                upnp_enabled: false,
+                onion_service_enabled: false,
+                mdns_enabled: false,
+                relay_enabled: false,
+                ..NetworkPrivacyConfig::default()
+            },
+        )
+        .await
+        .expect("direct swarm without upnp");
+        assert!(!direct_off.behaviour().upnp.is_enabled());
+
+        let tor_swarm = create_swarm(
+            Keypair::generate_ed25519(),
+            NetworkPrivacyConfig {
+                proxy_mode: ProxyMode::Tor,
+                upnp_enabled: true,
+                onion_service_enabled: false,
+                ..NetworkPrivacyConfig::default()
+            },
+        )
+        .await
+        .expect("tor swarm must disable upnp");
+        assert!(!tor_swarm.behaviour().upnp.is_enabled());
     }
 }
