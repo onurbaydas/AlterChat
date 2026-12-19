@@ -179,13 +179,30 @@ pub struct DmSession {
     pub dr: DrState,
 }
 
+pub const DM_SESSION_MAGIC: &[u8; 4] = b"ACDS";
+pub const DM_SESSION_VERSION: u8 = 1;
+
 impl DmSession {
     pub fn to_bytes(&self) -> Option<Vec<u8>> {
-        encode_bounded(self, MAX_SESSION_BYTES)
+        let inner = encode_bounded(self, MAX_SESSION_BYTES.saturating_sub(5))?;
+        let mut out = Vec::with_capacity(5 + inner.len());
+        out.extend_from_slice(DM_SESSION_MAGIC);
+        out.push(DM_SESSION_VERSION);
+        out.extend_from_slice(&inner);
+        (out.len() as u64 <= MAX_SESSION_BYTES).then_some(out)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        decode_bounded(bytes, MAX_SESSION_BYTES)
+        if let Some(rest) = bytes.strip_prefix(DM_SESSION_MAGIC) {
+            let (&version, payload) = rest.split_first()?;
+            if version != DM_SESSION_VERSION {
+                return None;
+            }
+            decode_bounded(payload, MAX_SESSION_BYTES)
+        } else {
+            // Backward-compatible fallback for legacy unversioned session blobs.
+            decode_bounded(bytes, MAX_SESSION_BYTES)
+        }
     }
 
     /// Unconfirmed initiator session (relevant for the simultaneous
@@ -508,5 +525,49 @@ mod tests {
         evil.extend_from_slice(&u64::MAX.to_le_bytes());
         assert!(DmMessage::from_bytes(&evil).is_none());
         assert!(DmSession::from_bytes(&[1, 2, 3]).is_none());
+    }
+
+    #[test]
+    fn dm_session_versioned_roundtrip_legacy_and_future_rejection() {
+        let alice_kp = libp2p::identity::Keypair::generate_ed25519();
+        let bob_kp = libp2p::identity::Keypair::generate_ed25519();
+        let alice_peer = alice_kp.public().to_peer_id().to_string();
+        let bob_peer = bob_kp.public().to_peer_id().to_string();
+        let alice_seed: [u8; 32] = alice_kp
+            .try_into_ed25519()
+            .unwrap()
+            .secret()
+            .as_ref()
+            .try_into()
+            .unwrap();
+        let bob_seed: [u8; 32] = bob_kp
+            .try_into_ed25519()
+            .unwrap()
+            .secret()
+            .as_ref()
+            .try_into()
+            .unwrap();
+        let alice_id = LocalIdentity::from_ed25519_seed(&alice_peer, &alice_seed);
+        let bob_id = LocalIdentity::from_ed25519_seed(&bob_peer, &bob_seed);
+        let (bob_bundle, _bob_spk) = bob_id.generate_signed_prekey();
+        let session =
+            start_session(&alice_id, &bob_peer, &bob_bundle, bob_bundle.created_at).unwrap();
+
+        let versioned = session.to_bytes().unwrap();
+        assert_eq!(&versioned[..4], DM_SESSION_MAGIC);
+        assert_eq!(versioned[4], DM_SESSION_VERSION);
+        let decoded = DmSession::from_bytes(&versioned).unwrap();
+        assert_eq!(decoded.session_id, session.session_id);
+
+        // Legacy unversioned blob continues to decode cleanly.
+        let legacy = encode_bounded(&session, MAX_SESSION_BYTES).unwrap();
+        assert!(!legacy.starts_with(DM_SESSION_MAGIC));
+        let decoded_legacy = DmSession::from_bytes(&legacy).unwrap();
+        assert_eq!(decoded_legacy.session_id, session.session_id);
+
+        // Unsupported future version is rejected cleanly.
+        let mut future = versioned.clone();
+        future[4] = 99;
+        assert!(DmSession::from_bytes(&future).is_none());
     }
 }

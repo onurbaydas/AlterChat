@@ -47,11 +47,18 @@ pub fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], &'static str>
     derive_key_with_profile(password, salt, KdfProfile::Standard)
 }
 
-pub fn encrypt_file_data(password: &str, plaintext: &[u8]) -> Vec<u8> {
+const HARDENED_BLOB_MAGIC: &[u8; 4] = b"ACHK";
+
+pub fn encrypt_file_data_with_profile(
+    password: &str,
+    plaintext: &[u8],
+    profile: KdfProfile,
+) -> Vec<u8> {
     let mut salt = [0u8; 16];
     crate::crypto::os_random(&mut salt);
 
-    let key = derive_key(password, &salt).expect("16-byte random salt is valid for Argon2");
+    let key = derive_key_with_profile(password, &salt, profile)
+        .expect("16-byte random salt is valid for Argon2");
     let cipher = Aes256Gcm::new(crate::crypto::aes_key(&key));
 
     let mut nonce_bytes = [0u8; 12];
@@ -62,26 +69,46 @@ pub fn encrypt_file_data(password: &str, plaintext: &[u8]) -> Vec<u8> {
         .encrypt(nonce, plaintext)
         .expect("encryption failure");
 
-    // Explicitly zeroize key since derive_key returns raw array
+    // Explicitly zeroize key since derive_key_with_profile returns raw array
     let mut k = key;
     k.zeroize();
 
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(
+        if profile == KdfProfile::Hardened {
+            4
+        } else {
+            0
+        } + 16
+            + 12
+            + ciphertext.len(),
+    );
+    if profile == KdfProfile::Hardened {
+        out.extend_from_slice(HARDENED_BLOB_MAGIC);
+    }
     out.extend_from_slice(&salt);
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ciphertext);
     out
 }
 
+pub fn encrypt_file_data(password: &str, plaintext: &[u8]) -> Vec<u8> {
+    encrypt_file_data_with_profile(password, plaintext, KdfProfile::Standard)
+}
+
 pub fn decrypt_file_data(password: &str, data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    if data.len() < 16 + 12 {
+    let (profile, body) = if let Some(rest) = data.strip_prefix(HARDENED_BLOB_MAGIC) {
+        (KdfProfile::Hardened, rest)
+    } else {
+        (KdfProfile::Standard, data)
+    };
+    if body.len() < 16 + 12 {
         return Err("Data too short");
     }
-    let salt = &data[0..16];
-    let nonce_bytes = &data[16..28];
-    let ciphertext = &data[28..];
+    let salt = &body[0..16];
+    let nonce_bytes = &body[16..28];
+    let ciphertext = &body[28..];
 
-    let key = derive_key(password, salt)?;
+    let key = derive_key_with_profile(password, salt, profile)?;
     let cipher = Aes256Gcm::new(crate::crypto::aes_key(&key));
     let nonce = crate::crypto::aes_nonce(nonce_bytes);
 
@@ -125,5 +152,24 @@ mod tests {
             derive_key_with_profile("strong-pass", salt, KdfProfile::Hardened).unwrap();
         assert_eq!(default_key, std_key);
         assert_ne!(std_key, hardened_key);
+    }
+
+    #[test]
+    fn hardened_blob_roundtrip_and_standard_backward_compat() {
+        let std_blob = encrypt_file_data("password", b"std-secret");
+        assert!(!std_blob.starts_with(HARDENED_BLOB_MAGIC));
+        assert_eq!(
+            decrypt_file_data("password", &std_blob).unwrap(),
+            b"std-secret"
+        );
+
+        let hard_blob =
+            encrypt_file_data_with_profile("password", b"hard-secret", KdfProfile::Hardened);
+        assert!(hard_blob.starts_with(HARDENED_BLOB_MAGIC));
+        assert_eq!(
+            decrypt_file_data("password", &hard_blob).unwrap(),
+            b"hard-secret"
+        );
+        assert!(decrypt_file_data("wrong", &hard_blob).is_err());
     }
 }
