@@ -157,4 +157,3 @@ fn connect_uri_enforces_privacy_and_anti_spoofing_invariants() {
     );
     assert!(parse_connect_uri(&spoofed).is_err());
 }
-
