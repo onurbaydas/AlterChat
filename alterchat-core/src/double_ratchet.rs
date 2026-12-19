@@ -10,8 +10,8 @@
 ///
 /// Kılavuz: https://signal.org/docs/specifications/doubleratchet/
 use aes_gcm::{
-    Aes256Gcm, Key, Nonce,
-    aead::{Aead, AeadCore, KeyInit, OsRng, Payload},
+    Aes256Gcm,
+    aead::{Aead, KeyInit, Payload},
 };
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
@@ -177,8 +177,8 @@ pub fn encrypt_with_ad(
         n: state.n_send,
     };
     let next_n = state.n_send.checked_add(1).ok_or("Send counter overflow")?;
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&mk));
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let cipher = Aes256Gcm::new(crate::crypto::aes_key(&mk));
+    let nonce = crate::crypto::new_nonce();
     let ciphertext = cipher
         .encrypt(
             &nonce,
@@ -326,8 +326,8 @@ fn decrypt_with_key(
     envelope: &DrEnvelope,
     ad: &[u8],
 ) -> Result<Vec<u8>, &'static str> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(mk));
-    let nonce = Nonce::from_slice(&envelope.nonce);
+    let cipher = Aes256Gcm::new(crate::crypto::aes_key(mk));
+    let nonce = crate::crypto::aes_nonce(&envelope.nonce);
     cipher
         .decrypt(
             nonce,

@@ -25,8 +25,8 @@
 //! their `messages` list is shown as unverified legacy history.
 
 use aes_gcm::{
-    Aes256Gcm, Key, Nonce,
-    aead::{Aead, AeadCore, KeyInit, OsRng, Payload, rand_core::RngCore},
+    Aes256Gcm,
+    aead::{Aead, KeyInit, Payload},
 };
 use automerge::{
     AutoCommit, Change, ChangeHash, ObjType, ROOT, ReadDoc, ScalarValue, transaction::Transactable,
@@ -211,8 +211,8 @@ impl Room {
     }
 
     fn encrypt_payload(&self, plaintext: &[u8], aad: Option<&[u8]>) -> Result<Vec<u8>, String> {
-        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.encryption_key));
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng); // 12 bytes
+        let cipher = Aes256Gcm::new(crate::crypto::aes_key(&self.encryption_key));
+        let nonce = crate::crypto::new_nonce(); // 12 bytes
         let ciphertext = match aad {
             Some(aad) => cipher.encrypt(
                 &nonce,
@@ -234,8 +234,8 @@ impl Room {
             return Err("Payload too short for decryption".to_string());
         }
         let (nonce_bytes, ciphertext) = payload.split_at(12);
-        let nonce = Nonce::from_slice(nonce_bytes);
-        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.encryption_key));
+        let nonce = crate::crypto::aes_nonce(nonce_bytes);
+        let cipher = Aes256Gcm::new(crate::crypto::aes_key(&self.encryption_key));
         match aad {
             Some(aad) => cipher.decrypt(
                 nonce,
@@ -282,7 +282,7 @@ impl Room {
             return Err(format!("Nickname too long (max {MAX_NICK_BYTES} bytes)"));
         }
         let mut id_bytes = [0u8; 16];
-        OsRng.fill_bytes(&mut id_bytes);
+        crate::crypto::os_random(&mut id_bytes);
         let msg_id: String = id_bytes.iter().map(|b| format!("{b:02x}")).collect();
         let peer_id = keypair.public().to_peer_id().to_string();
         let timestamp = now_ms();
