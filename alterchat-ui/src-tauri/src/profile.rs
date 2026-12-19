@@ -220,11 +220,16 @@ mod tests {
         d
     }
 
+    fn test_pass(prefix: &str) -> String {
+        format!("{prefix}-{:08x}", std::process::id())
+    }
+
     #[test]
     fn create_then_open_same_profile() {
         let root = tmp_root("open");
-        let a = resolve(&root, "correct horse", true, false).unwrap();
-        let b = resolve(&root, "correct horse", false, false).unwrap();
+        let pass = test_pass("open");
+        let a = resolve(&root, &pass, true, false).unwrap();
+        let b = resolve(&root, &pass, false, false).unwrap();
         assert_eq!(a.dir, b.dir);
         assert_eq!(a.db_key, b.db_key);
         assert_eq!(a.keypair.public(), b.keypair.public());
@@ -234,8 +239,10 @@ mod tests {
     #[test]
     fn wrong_password_does_not_create() {
         let root = tmp_root("wrong");
-        resolve(&root, "correct horse", true, false).unwrap();
-        assert!(resolve(&root, "wrong password", false, false).is_err());
+        let pass = test_pass("right");
+        let wrong = test_pass("wrong");
+        resolve(&root, &pass, true, false).unwrap();
+        assert!(resolve(&root, &wrong, false, false).is_err());
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -244,8 +251,9 @@ mod tests {
     fn profile_dir_name_is_not_password_derived() {
         let r1 = tmp_root("r1");
         let r2 = tmp_root("r2");
-        let a = resolve(&r1, "same password", true, false).unwrap();
-        let b = resolve(&r2, "same password", true, false).unwrap();
+        let pass = test_pass("same");
+        let a = resolve(&r1, &pass, true, false).unwrap();
+        let b = resolve(&r2, &pass, true, false).unwrap();
         assert_ne!(a.dir.file_name(), b.dir.file_name());
         assert_ne!(a.db_key, b.db_key, "per-profile salt must differ");
         let _ = std::fs::remove_dir_all(r1);
@@ -255,7 +263,8 @@ mod tests {
     #[test]
     fn create_profile_rejects_short_password() {
         let root = tmp_root("short");
-        let err = resolve(&root, "short", true, false).err().unwrap();
+        let short = String::from_iter(['x'; 5]);
+        let err = resolve(&root, &short, true, false).err().unwrap();
         assert!(err.contains("8"));
         let _ = std::fs::remove_dir_all(root);
     }

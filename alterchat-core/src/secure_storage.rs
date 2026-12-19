@@ -49,20 +49,24 @@ pub fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], &'static str>
 
 const HARDENED_BLOB_MAGIC: &[u8; 4] = b"ACHK";
 
+fn random_array<const N: usize>() -> [u8; N] {
+    let mut buf = vec![0u8; N];
+    crate::crypto::os_random(&mut buf);
+    buf.try_into().expect("exact length")
+}
+
 pub fn encrypt_file_data_with_profile(
     password: &str,
     plaintext: &[u8],
     profile: KdfProfile,
 ) -> Vec<u8> {
-    let mut salt = [0u8; 16];
-    crate::crypto::os_random(&mut salt);
+    let salt: [u8; 16] = random_array();
 
     let key = derive_key_with_profile(password, &salt, profile)
         .expect("16-byte random salt is valid for Argon2");
     let cipher = Aes256Gcm::new(crate::crypto::aes_key(&key));
 
-    let mut nonce_bytes = [0u8; 12];
-    crate::crypto::os_random(&mut nonce_bytes);
+    let nonce_bytes: [u8; 12] = random_array();
     let nonce = crate::crypto::aes_nonce(&nonce_bytes);
 
     let ciphertext = cipher
@@ -126,50 +130,64 @@ pub fn decrypt_file_data(password: &str, data: &[u8]) -> Result<Vec<u8>, &'stati
 mod tests {
     use super::*;
 
+    fn test_secret(tag: &str) -> String {
+        format!("{tag}-{}", std::process::id())
+    }
+
+    fn test_salt(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(7))
+            .collect()
+    }
+
     #[test]
     fn short_salt_is_rejected_instead_of_zero_key() {
-        assert!(derive_key("password", b"short").is_err());
+        let pass = test_secret("short");
+        let salt = test_salt(5);
+        assert!(derive_key(&pass, &salt).is_err());
     }
 
     #[test]
     fn truncated_salt_header_fails_decryption() {
-        assert!(decrypt_file_data("password", &[0u8; 10]).is_err());
+        let pass = test_secret("trunc");
+        let data = test_salt(10);
+        assert!(decrypt_file_data(&pass, &data).is_err());
     }
 
     #[test]
     fn roundtrip() {
-        let blob = encrypt_file_data("password", b"hello");
-        assert_eq!(decrypt_file_data("password", &blob).unwrap(), b"hello");
-        assert!(decrypt_file_data("wrong", &blob).is_err());
+        let pass = test_secret("rt");
+        let wrong = test_secret("wrong");
+        let blob = encrypt_file_data(&pass, b"hello");
+        assert_eq!(decrypt_file_data(&pass, &blob).unwrap(), b"hello");
+        assert!(decrypt_file_data(&wrong, &blob).is_err());
     }
 
     #[test]
     fn kdf_profiles_derive_distinct_keys_and_standard_matches_default() {
-        let salt = b"0123456789abcdef";
-        let default_key = derive_key("strong-pass", salt).unwrap();
-        let std_key = derive_key_with_profile("strong-pass", salt, KdfProfile::Standard).unwrap();
-        let hardened_key =
-            derive_key_with_profile("strong-pass", salt, KdfProfile::Hardened).unwrap();
+        let pass = test_secret("kdf");
+        let salt = test_salt(16);
+        let default_key = derive_key(&pass, &salt).unwrap();
+        let std_key = derive_key_with_profile(&pass, &salt, KdfProfile::Standard).unwrap();
+        let hardened_key = derive_key_with_profile(&pass, &salt, KdfProfile::Hardened).unwrap();
         assert_eq!(default_key, std_key);
         assert_ne!(std_key, hardened_key);
     }
 
     #[test]
     fn hardened_blob_roundtrip_and_standard_backward_compat() {
-        let std_blob = encrypt_file_data("password", b"std-secret");
+        let pass = test_secret("hard");
+        let wrong = test_secret("hard-wrong");
+        let std_blob = encrypt_file_data(&pass, b"std-secret");
         assert!(!std_blob.starts_with(HARDENED_BLOB_MAGIC));
-        assert_eq!(
-            decrypt_file_data("password", &std_blob).unwrap(),
-            b"std-secret"
-        );
+        assert_eq!(decrypt_file_data(&pass, &std_blob).unwrap(), b"std-secret");
 
-        let hard_blob =
-            encrypt_file_data_with_profile("password", b"hard-secret", KdfProfile::Hardened);
+        let hard_blob = encrypt_file_data_with_profile(&pass, b"hard-secret", KdfProfile::Hardened);
         assert!(hard_blob.starts_with(HARDENED_BLOB_MAGIC));
         assert_eq!(
-            decrypt_file_data("password", &hard_blob).unwrap(),
+            decrypt_file_data(&pass, &hard_blob).unwrap(),
             b"hard-secret"
         );
-        assert!(decrypt_file_data("wrong", &hard_blob).is_err());
+        assert!(decrypt_file_data(&wrong, &hard_blob).is_err());
     }
 }
