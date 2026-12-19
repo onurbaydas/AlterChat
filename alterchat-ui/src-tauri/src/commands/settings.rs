@@ -350,8 +350,12 @@ pub async fn export_vault_encrypted(
     };
     let plaintext = serde_json::to_vec(&export).map_err(|e| e.to_string())?;
 
-    // AES-256-GCM ile şifrele: Argon2id ile şifreden anahtar türet
-    let encrypted = alterchat_core::secure_storage::encrypt_file_data(&export_password, &plaintext);
+    // AES-256-GCM ile şifrele: Hardened Argon2id profili (64 MiB / 4 iterasyon) ile anahtar türet
+    let encrypted = alterchat_core::secure_storage::encrypt_file_data_with_profile(
+        &export_password,
+        &plaintext,
+        alterchat_core::secure_storage::KdfProfile::Hardened,
+    );
     Ok(hex::encode(encrypted))
 }
 
@@ -436,8 +440,11 @@ mod tests {
             version: VAULT_EXPORT_VERSION,
         };
         let bytes = serde_json::to_vec(&payload).unwrap();
-        let encrypted =
-            alterchat_core::secure_storage::encrypt_file_data("strong-vault-pass", &bytes);
+        let encrypted = alterchat_core::secure_storage::encrypt_file_data_with_profile(
+            "strong-vault-pass",
+            &bytes,
+            alterchat_core::secure_storage::KdfProfile::Hardened,
+        );
         assert!(
             alterchat_core::secure_storage::decrypt_file_data("wrong-password", &encrypted)
                 .is_err()

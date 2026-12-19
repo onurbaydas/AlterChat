@@ -937,6 +937,13 @@ pub fn run() {
                             if storage_cleanup_ticks.is_multiple_of(20) {
                                 if let Some(conn) = &conn_opt {
                                     cleanup_expired_storage(conn);
+                                    if room.prune_expired_messages() > 0 {
+                                        if let Ok(snapshot) = room.save() {
+                                            if let Err(e) = db::save_room(conn, &current_topic_name, &snapshot) {
+                                                tracing::warn!("Failed to persist pruned room snapshot for {current_topic_name}: {e}");
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             if let (Some(conn), Some(s)) = (&conn_opt, &mut swarm) {

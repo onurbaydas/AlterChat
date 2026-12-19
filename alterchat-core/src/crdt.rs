@@ -283,6 +283,24 @@ impl Room {
         if sender.len() > MAX_NICK_BYTES {
             return Err(format!("Nickname too long (max {MAX_NICK_BYTES} bytes)"));
         }
+        let msg_count = self
+            .doc
+            .keys(ROOT)
+            .filter(|k| k.starts_with(MSG_KEY_PREFIX))
+            .count();
+        if msg_count >= MAX_ROOM_MESSAGES {
+            let _ = self.prune_expired_messages();
+            let remaining = self
+                .doc
+                .keys(ROOT)
+                .filter(|k| k.starts_with(MSG_KEY_PREFIX))
+                .count();
+            if remaining >= MAX_ROOM_MESSAGES {
+                return Err(format!(
+                    "Room message limit reached (max {MAX_ROOM_MESSAGES})"
+                ));
+            }
+        }
         let mut id_bytes = [0u8; 16];
         crate::crypto::os_random(&mut id_bytes);
         let msg_id: String = id_bytes.iter().map(|b| format!("{b:02x}")).collect();
