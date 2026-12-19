@@ -157,3 +157,36 @@ fn connect_uri_enforces_privacy_and_anti_spoofing_invariants() {
     );
     assert!(parse_connect_uri(&spoofed).is_err());
 }
+
+#[test]
+fn adversarial_malformed_wire_inputs_never_panic() {
+    use alterchat_core::{
+        crypto::{SealedMessage, generate_static_secret, sealed_receive},
+        dm::decode_bounded,
+        file_transfer::P2pRequest,
+        governance::decode_revocation_bounded,
+        onion::{MAX_ONION_BYTES, OnionPacket, peel_onion},
+    };
+
+    let secret = generate_static_secret();
+    // Crafted length-prefix OOM payloads (1 GiB declared length in 16 bytes) must be rejected without allocation.
+    let crafted_oom = vec![0xFFu8; 32];
+    assert!(decode_bounded::<P2pRequest>(&crafted_oom, 64 * 1024).is_none());
+    assert!(decode_bounded::<OnionPacket>(&crafted_oom, MAX_ONION_BYTES).is_none());
+    assert!(decode_revocation_bounded(&crafted_oom).is_none());
+
+    let garbage_sealed = SealedMessage {
+        outer: alterchat_core::crypto::EncryptedPayload {
+            ephemeral_pubkey: [7u8; 32],
+            nonce: [9u8; 12],
+            ciphertext: vec![1, 2, 3, 4],
+        },
+    };
+    assert!(sealed_receive(&secret, &garbage_sealed).is_err());
+
+    let garbage_onion = OnionPacket {
+        layer: garbage_sealed.outer.clone(),
+        route_len: 3,
+    };
+    assert!(peel_onion(&secret, &garbage_onion).is_err());
+}

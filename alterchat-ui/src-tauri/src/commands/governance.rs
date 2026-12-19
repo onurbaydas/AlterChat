@@ -56,6 +56,12 @@ pub async fn accept_invite(
     if alterchat_core::governance::is_invite_expired(&token, alterchat_core::governance::now_ms()) {
         return Err("Invite expired".to_string());
     }
+    if let Some(expected_subject) = &token.subject_peer_id {
+        let my_peer_id = state.peer_id.lock().await.clone().ok_or("Not logged in")?;
+        if expected_subject != &my_peer_id {
+            return Err("Invite is bound to a different peer".to_string());
+        }
+    }
     let path_guard = state.db_path.lock().await;
     let path = path_guard.as_ref().ok_or("Not logged in")?;
     let key_guard = state.db_key.lock().await;
@@ -71,36 +77,47 @@ pub async fn accept_invite(
         if settings.blocked || settings.trust_level < min_trust_invite {
             return Err("Invite issuer is blocked or below trust threshold".to_string());
         }
-    } else {
-        if min_trust_invite > 0 {
-            return Err("Invite issuer does not meet trust threshold".to_string());
-        }
+    } else if min_trust_invite > 0 {
+        return Err("Invite issuer does not meet trust threshold".to_string());
     }
 
     let invite_id = alterchat_core::governance::invite_id(&token);
-    if let Some((revoked, uses)) =
-        db::get_invite_state(&conn, &invite_id).map_err(|e| e.to_string())?
-    {
-        if revoked {
-            return Err("Invite revoked".to_string());
-        }
-        if token
-            .max_uses
-            .map(|max| uses >= max as i64)
-            .unwrap_or(false)
-        {
-            return Err("Invite use limit reached".to_string());
-        }
+    if db::is_invite_globally_revoked(&conn, &invite_id).unwrap_or(false) {
+        return Err("Invite revoked".to_string());
     }
-    db::save_group(&conn, &token.room_id, token.room_password.as_deref())
+
+    conn.execute_batch("BEGIN IMMEDIATE;")
         .map_err(|e| e.to_string())?;
-    if db::get_invite_state(&conn, &invite_id)
-        .map_err(|e| e.to_string())?
-        .is_some()
-    {
-        db::increment_invite_use(&conn, &invite_id).map_err(|e| e.to_string())?;
+    let res = (|| {
+        if let Some((revoked, uses)) =
+            db::get_invite_state(&conn, &invite_id).map_err(|e| e.to_string())?
+        {
+            if revoked {
+                return Err("Invite revoked".to_string());
+            }
+            if token
+                .max_uses
+                .map(|max| uses >= max as i64)
+                .unwrap_or(false)
+            {
+                return Err("Invite use limit reached".to_string());
+            }
+            db::increment_invite_use(&conn, &invite_id).map_err(|e| e.to_string())?;
+        }
+        db::save_group(&conn, &token.room_id, token.room_password.as_deref())
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            conn.execute_batch("COMMIT;").map_err(|e| e.to_string())?;
+            Ok((token.room_id, token.room_password))
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(e)
+        }
     }
-    Ok((token.room_id, token.room_password))
 }
 
 #[tauri::command]

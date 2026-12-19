@@ -13,15 +13,17 @@ export function SafetyNumbers({ peerPubkeyHex, peerNickname, onClose, lang }: Pr
   const t = strings(lang ?? detectLang());
   const [safetyNumber, setSafetyNumber] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [verified, setVerified] = useState(false);
 
   async function loadNumber() {
     setLoading(true);
+    setError(null);
     try {
       const num = await invoke<string>("get_safety_number", { peerPubkeyHex });
       setSafetyNumber(num);
     } catch (e) {
-      console.error(e);
+      setError(String(e));
     } finally {
       setLoading(false);
     }
@@ -110,6 +112,12 @@ export function SafetyNumbers({ peerPubkeyHex, peerNickname, onClose, lang }: Pr
               </div>
             )}
           </>
+        )}
+
+        {error && (
+          <div style={{ marginTop: 12, color: "#ff5b3a", fontSize: 12 }}>
+            {error}
+          </div>
         )}
 
         <button

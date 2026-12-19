@@ -201,8 +201,12 @@ pub async fn get_safety_number(
     if my_bytes.len() != 32 || peer_bytes.len() != 32 {
         return Err("Invalid pubkey length".to_string());
     }
-    let my_arr: [u8; 32] = my_bytes.try_into().unwrap();
-    let peer_arr: [u8; 32] = peer_bytes.try_into().unwrap();
+    let my_arr: [u8; 32] = my_bytes
+        .try_into()
+        .map_err(|_| "Invalid pubkey length".to_string())?;
+    let peer_arr: [u8; 32] = peer_bytes
+        .try_into()
+        .map_err(|_| "Invalid pubkey length".to_string())?;
     Ok(alterchat_core::crypto::derive_safety_number(
         &my_arr, &peer_arr,
     ))
@@ -244,13 +248,75 @@ pub async fn parse_connect_uri(
 
 // ─── #9/#14 Şifreli vault export/import (çoklu cihaz) ───────────────────────
 
-/// Tüm ayarları + DB'yi AES-256-GCM ile şifrelenmiş JSON olarak export eder.
-/// Şifreyi bilen başka bir cihazda import edebilir (çoklu cihaz desteği).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct VaultFriendRecord {
+    peer_id: String,
+    nickname: String,
+    offline_pubkey: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct VaultGroupRecord {
+    channel_name: String,
+    password: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct VaultExportPayload {
+    #[serde(default)]
+    settings: Vec<(String, String)>,
+    #[serde(default)]
+    friends: Vec<VaultFriendRecord>,
+    #[serde(default)]
+    groups: Vec<VaultGroupRecord>,
+    version: u32,
+}
+
+const VAULT_EXPORT_VERSION: u32 = 1;
+
+fn restore_vault_payload(conn: &rusqlite::Connection, payload: &[u8]) -> Result<(), String> {
+    let export: VaultExportPayload =
+        serde_json::from_slice(payload).map_err(|e| format!("Invalid vault payload: {e}"))?;
+    if export.version != VAULT_EXPORT_VERSION {
+        return Err(format!(
+            "Unsupported vault export version {}",
+            export.version
+        ));
+    }
+    for (k, v) in &export.settings {
+        if !k.trim().is_empty() {
+            db::save_setting(conn, k, v).map_err(|e| e.to_string())?;
+        }
+    }
+    for f in &export.friends {
+        if f.peer_id.parse::<PeerId>().is_err() {
+            continue;
+        }
+        let valid_pk = f
+            .offline_pubkey
+            .as_deref()
+            .filter(|pk| pk.len() == 64 && pk.bytes().all(|b| b.is_ascii_hexdigit()));
+        db::add_friend(conn, &f.peer_id, &f.nickname, valid_pk).map_err(|e| e.to_string())?;
+    }
+    for g in &export.groups {
+        if !g.channel_name.trim().is_empty() {
+            db::save_group(conn, &g.channel_name, g.password.as_deref())
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Tüm ayarları, arkadaş listesini ve kayıtlı grupları AES-256-GCM ile
+/// şifrelenmiş JSON olarak export eder.
 #[tauri::command]
 pub async fn export_vault_encrypted(
     export_password: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
+    if export_password.chars().count() < 8 {
+        return Err("Export password must be at least 8 characters".to_string());
+    }
     let path_guard = state.db_path.lock().await;
     let path = path_guard.as_ref().ok_or("Not logged in")?;
     let key_guard = state.db_key.lock().await;
@@ -258,30 +324,39 @@ pub async fn export_vault_encrypted(
     let conn = db::init_db(path, key).map_err(|e| e.to_string())?;
 
     let settings = db::export_settings(&conn).map_err(|e| e.to_string())?;
-    let friends = db::get_friends(&conn).map_err(|e| e.to_string())?;
-    let groups = db::get_saved_groups(&conn).map_err(|e| e.to_string())?;
+    let friends = db::get_friends(&conn)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|f| VaultFriendRecord {
+            peer_id: f.peer_id,
+            nickname: f.nickname,
+            offline_pubkey: f.offline_pubkey,
+        })
+        .collect();
+    let groups = db::get_saved_groups(&conn)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|g| VaultGroupRecord {
+            channel_name: g.channel_name,
+            password: g.password,
+        })
+        .collect();
 
-    #[derive(serde::Serialize)]
-    struct VaultExport {
-        settings: Vec<(String, String)>,
-        friends: Vec<db::Friend>,
-        groups: Vec<db::SavedGroup>,
-        version: u32,
-    }
-    let export = VaultExport {
+    let export = VaultExportPayload {
         settings,
         friends,
         groups,
-        version: 1,
+        version: VAULT_EXPORT_VERSION,
     };
     let plaintext = serde_json::to_vec(&export).map_err(|e| e.to_string())?;
 
-    // AES-256-GCM ile şifrele: Argon2 ile şifreden anahtar türet
+    // AES-256-GCM ile şifrele: Argon2id ile şifreden anahtar türet
     let encrypted = alterchat_core::secure_storage::encrypt_file_data(&export_password, &plaintext);
     Ok(hex::encode(encrypted))
 }
 
-/// export_vault_encrypted çıktısını şifreyle çözüp bu oturuma yükler.
+/// `export_vault_encrypted` çıktısını şifreyle çözüp ayarları, arkadaşları ve
+/// grupları bu oturuma yükler.
 #[tauri::command]
 pub async fn import_vault_encrypted(
     encrypted_hex: String,
@@ -293,21 +368,12 @@ pub async fn import_vault_encrypted(
     let key_guard = state.db_key.lock().await;
     let key = key_guard.as_ref().ok_or("Not logged in")?;
 
-    let bytes = hex::decode(&encrypted_hex).map_err(|e| e.to_string())?;
+    let bytes = hex::decode(encrypted_hex.trim()).map_err(|e| e.to_string())?;
     let plaintext = alterchat_core::secure_storage::decrypt_file_data(&import_password, &bytes)
         .map_err(|e| e.to_string())?;
 
-    #[derive(serde::Deserialize)]
-    struct VaultExport {
-        settings: Vec<(String, String)>,
-    }
-    let export: VaultExport = serde_json::from_slice(&plaintext).map_err(|e| e.to_string())?;
-
     let conn = db::init_db(path, key).map_err(|e| e.to_string())?;
-    for (k, v) in &export.settings {
-        let _ = db::save_setting(&conn, k, v);
-    }
-    Ok(())
+    restore_vault_payload(&conn, &plaintext)
 }
 
 // ─── #4 Dağıtık revokasyon Tauri komutu ─────────────────────────────────────
@@ -336,4 +402,70 @@ pub async fn join_anonymous_channel(
         .send(AppCommand::JoinAnonymousChannel { display_name })
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vault_roundtrip_restores_settings_friends_and_groups() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::run_migrations(&conn).unwrap();
+
+        let peer = PeerId::from(libp2p::identity::Keypair::generate_ed25519().public()).to_string();
+        let pk = "ab".repeat(32);
+        let payload = VaultExportPayload {
+            settings: vec![("nick".to_string(), "Alice".to_string())],
+            friends: vec![
+                VaultFriendRecord {
+                    peer_id: peer.clone(),
+                    nickname: "Bob".to_string(),
+                    offline_pubkey: Some(pk.clone()),
+                },
+                VaultFriendRecord {
+                    peer_id: "not-a-peer".to_string(),
+                    nickname: "Ignored".to_string(),
+                    offline_pubkey: None,
+                },
+            ],
+            groups: vec![VaultGroupRecord {
+                channel_name: "vault-room".to_string(),
+                password: Some("room-secret".to_string()),
+            }],
+            version: VAULT_EXPORT_VERSION,
+        };
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        let encrypted =
+            alterchat_core::secure_storage::encrypt_file_data("strong-vault-pass", &bytes);
+        assert!(
+            alterchat_core::secure_storage::decrypt_file_data("wrong-password", &encrypted)
+                .is_err()
+        );
+        let plain =
+            alterchat_core::secure_storage::decrypt_file_data("strong-vault-pass", &encrypted)
+                .unwrap();
+
+        restore_vault_payload(&conn, &plain).unwrap();
+        assert_eq!(
+            db::load_setting(&conn, "nick").unwrap().as_deref(),
+            Some("Alice")
+        );
+        let friends = db::get_friends(&conn).unwrap();
+        assert_eq!(friends.len(), 1);
+        assert_eq!(friends[0].peer_id, peer);
+        assert_eq!(friends[0].offline_pubkey.as_deref(), Some(pk.as_str()));
+        let groups = db::get_saved_groups(&conn).unwrap();
+        assert!(groups.iter().any(|g| g.channel_name == "vault-room"));
+
+        // Unsupported version must be rejected cleanly.
+        let future = serde_json::to_vec(&VaultExportPayload {
+            settings: vec![],
+            friends: vec![],
+            groups: vec![],
+            version: 99,
+        })
+        .unwrap();
+        assert!(restore_vault_payload(&conn, &future).is_err());
+    }
 }

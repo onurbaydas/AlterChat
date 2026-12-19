@@ -166,6 +166,32 @@ function App() {
   // Network status indicator
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus>("connecting");
   const [reachability, setReachability] = useState<Reachability>(null);
+  const [addingFriend, setAddingFriend] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (showAddFriend) {
+        setShowAddFriend(false);
+      } else if (showJoin) {
+        setShowJoin(false);
+      } else if (showSettings) {
+        setShowSettings(false);
+      } else if (showContextSettings) {
+        setShowContextSettings(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAddFriend, showJoin, showSettings, showContextSettings]);
+
+  useEffect(() => {
+    return () => {
+      pcsRef.current.forEach((pc) => pc.close());
+      pcsRef.current.clear();
+      localStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    };
+  }, []);
 
   useEffect(() => {
     invoke<string>("plugin:app|version")
@@ -746,19 +772,21 @@ function App() {
     if (activeContext.type === 'friend') {
       const targetPeer = activeContext.id;
       const timestamp = Date.now();
-        invoke("send_private_message", {
-          peerId: activeContext.id,
-          text: inputText,
-          senderNick: myNick,
-          ttl: selectedTtl,
-          useOnion: useOnion
-        }).then(() => {
-          const pm: PrivateMessage = { peer_id: targetPeer, sender_is_me: true, text: input, timestamp, ttl: effectiveTtl };
-          setPrivateMessages(prev => {
-            const msgs = prev[targetPeer] || [];
-            return { ...prev, [targetPeer]: [...msgs, pm] };
-          });
+      invoke("send_private_message", {
+        peerId: targetPeer,
+        text: input,
+        senderNick: myNick,
+        ttl: effectiveTtl,
+        useOnion: useOnion
+      }).then(() => {
+        const pm: PrivateMessage = { peer_id: targetPeer, sender_is_me: true, text: input, timestamp, ttl: effectiveTtl };
+        setPrivateMessages(prev => {
+          const msgs = prev[targetPeer] || [];
+          return { ...prev, [targetPeer]: [...msgs, pm] };
         });
+      }).catch((err) => {
+        alert(t.dmFailed(targetPeer.substring(0, 8), String(err)));
+      });
     }
   };
 
@@ -832,7 +860,8 @@ function App() {
       }
     }
     const targetNick = friendNickInput.trim() || targetPeer.substring(0, 8);
-    if (!targetPeer) return;
+    if (!targetPeer || addingFriend) return;
+    setAddingFriend(true);
     try {
       await invoke("add_friend", {
         peerId: targetPeer,
@@ -844,7 +873,11 @@ function App() {
       setShowAddFriend(false);
       setFriendIdInput(""); setFriendNickInput(""); setFriendPubkeyInput("");
       setFriendConnectCode(""); setFriendConnectAddrs([]); setFriendConnectError("");
-    } catch (err) { console.error("Add friend error", err); }
+    } catch (err) {
+      setFriendConnectError(String(err));
+    } finally {
+      setAddingFriend(false);
+    }
   };
 
   const handleSaveSettings = async () => {
@@ -1420,7 +1453,7 @@ function App() {
             </div>
             <div className="modal-actions">
               <button className="cyber-btn" onClick={() => { setShowAddFriend(false); setFriendConnectCode(""); setFriendConnectAddrs([]); setFriendConnectError(""); }}>{t.cancel}</button>
-              <button className="cyber-btn primary" onClick={handleAddFriend}>{t.add}</button>
+              <button className="cyber-btn primary" onClick={handleAddFriend} disabled={addingFriend}>{t.add}</button>
             </div>
           </div>
         </div>

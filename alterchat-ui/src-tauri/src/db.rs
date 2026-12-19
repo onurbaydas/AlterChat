@@ -600,6 +600,12 @@ pub fn init_db(db_path: &str, db_key: &str) -> Result<Connection> {
         conn.pragma_update(None, "key", db_key)?;
     }
 
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA secure_delete = ON;
+         PRAGMA busy_timeout = 5000;",
+    )?;
+
     run_migrations(&conn)?;
 
     Ok(conn)
@@ -675,8 +681,8 @@ pub fn load_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub fn add_friend(
@@ -781,10 +787,7 @@ pub struct PrivateMessage {
 
 pub fn get_private_messages(conn: &Connection, peer_id: &str) -> Result<Vec<PrivateMessage>> {
     // Delete expired messages first
-    let current_time = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+    let current_time = now_ms();
     conn.execute(
         "DELETE FROM private_messages WHERE ttl IS NOT NULL AND timestamp + (ttl * 1000) < ?1",
         params![current_time],
@@ -1467,6 +1470,8 @@ pub fn search_messages(
 
 // ─── PeerStore (zero-config bootstrap) ───────────────────────────────────────
 
+pub const MAX_KNOWN_PEERS: i64 = 500;
+
 pub fn save_known_peer(
     conn: &Connection,
     peer_id: &str,
@@ -1478,6 +1483,15 @@ pub fn save_known_peer(
          ON CONFLICT(peer_id, multiaddr) DO UPDATE SET last_seen=excluded.last_seen",
         params![peer_id, multiaddr, last_seen],
     )?;
+    // Cap unknown peers so discovery churn cannot bloat profile.db.
+    let _ = conn.execute(
+        "DELETE FROM known_peers
+         WHERE peer_id NOT IN (SELECT peer_id FROM friends)
+           AND rowid NOT IN (
+               SELECT rowid FROM known_peers ORDER BY last_seen DESC LIMIT ?1
+           )",
+        params![MAX_KNOWN_PEERS],
+    );
     Ok(())
 }
 
@@ -1863,5 +1877,51 @@ mod tests {
         // An OPK that has never been marked must not appear as used.
         let used = is_opk_used(&conn, "opk-never-seen").expect("is_opk_used query");
         assert!(!used, "an unseen OPK must not be reported as used");
+    }
+
+    #[test]
+    fn test_cleanup_old_peers_keeps_saved_friends() {
+        let conn = Connection::open_in_memory().expect("in-memory DB");
+        run_migrations(&conn).expect("migrations");
+
+        let old_ts = now_ms() - 30 * 24 * 60 * 60 * 1000;
+        add_friend(&conn, "friend-peer", "Alice", None).unwrap();
+        save_known_peer(
+            &conn,
+            "friend-peer",
+            "/dns/alice.onion/tcp/4001/p2p/friend-peer",
+            old_ts,
+        )
+        .unwrap();
+        save_known_peer(
+            &conn,
+            "stranger-peer",
+            "/ip4/198.51.100.10/tcp/4001/p2p/stranger-peer",
+            old_ts,
+        )
+        .unwrap();
+
+        cleanup_old_peers(&conn, 7 * 24 * 60 * 60 * 1000).unwrap();
+        let kept = load_known_peers(&conn).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0, "friend-peer");
+    }
+
+    #[test]
+    fn test_invite_state_usage_and_revocation_persistence() {
+        let conn = Connection::open_in_memory().expect("in-memory DB");
+        run_migrations(&conn).expect("migrations");
+
+        save_invite(&conn, "inv-1", "room-1", "{\"id\":\"inv-1\"}").unwrap();
+        assert_eq!(get_invite_state(&conn, "inv-1").unwrap(), Some((false, 0)));
+
+        increment_invite_use(&conn, "inv-1").unwrap();
+        assert_eq!(get_invite_state(&conn, "inv-1").unwrap(), Some((false, 1)));
+
+        revoke_invite(&conn, "inv-1").unwrap();
+        mark_invite_revoked(&conn, "inv-1", "issuer-peer").unwrap();
+        assert_eq!(get_invite_state(&conn, "inv-1").unwrap(), Some((true, 1)));
+        assert!(is_invite_globally_revoked(&conn, "inv-1").unwrap());
+        assert_eq!(list_revoked_invite_ids(&conn).unwrap(), vec!["inv-1"]);
     }
 }

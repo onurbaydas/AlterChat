@@ -385,12 +385,14 @@ pub async fn create_swarm(
                 yamux::Config::default,
             )?
             .with_quic()
-            .with_other_transport(|key| {
-                relay_transport
-                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                    .authenticate(noise::Config::new(key).unwrap())
-                    .multiplex(yamux::Config::default())
-            })?;
+            .with_other_transport(
+                |key| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+                    Ok(relay_transport
+                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                        .authenticate(noise::Config::new(key)?)
+                        .multiplex(yamux::Config::default()))
+                },
+            )?;
         let swarm = if let Some(tor_transport) = onion_transport {
             builder
                 .with_other_transport(
@@ -422,12 +424,14 @@ pub async fn create_swarm(
                 yamux::Config::default,
             )?
             // Relay transport: relay üzerinden geçen bağlantılar için noise+yamux
-            .with_other_transport(|key| {
-                relay_transport
-                    .upgrade(libp2p::core::upgrade::Version::V1Lazy)
-                    .authenticate(noise::Config::new(key).unwrap())
-                    .multiplex(yamux::Config::default())
-            })?;
+            .with_other_transport(
+                |key| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+                    Ok(relay_transport
+                        .upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                        .authenticate(noise::Config::new(key)?)
+                        .multiplex(yamux::Config::default()))
+                },
+            )?;
         let mut swarm = if let Some(tor_transport) = onion_transport {
             builder
                 .with_other_transport(

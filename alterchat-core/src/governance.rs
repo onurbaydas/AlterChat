@@ -105,6 +105,29 @@ pub fn verify_revocation(ann: &RevocationAnnouncement) -> bool {
 /// Gossipsub topic: tüm revokasyon duyuruları bu topic'e yayınlanır.
 pub const REVOCATION_TOPIC: &str = "_alterchat_revocations";
 
+/// Maximum encoded size accepted for a Gossipsub [`RevocationAnnouncement`].
+pub const MAX_REVOCATION_BYTES: u64 = 16 * 1024;
+
+/// Bounded decode for untrusted network revocation announcements.
+pub fn decode_revocation_bounded(bytes: &[u8]) -> Option<RevocationAnnouncement> {
+    if bytes.len() as u64 > MAX_REVOCATION_BYTES {
+        return None;
+    }
+    use bincode::Options;
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(MAX_REVOCATION_BYTES)
+        .deserialize(bytes)
+        .ok()
+        .or_else(|| {
+            // Backward-compatible default bincode encoding within strict length cap.
+            bincode::DefaultOptions::new()
+                .with_limit(MAX_REVOCATION_BYTES)
+                .deserialize(bytes)
+                .ok()
+        })
+}
+
 pub fn revocation_signing_bytes(ann: &RevocationAnnouncement) -> Vec<u8> {
     let mut clone = ann.clone();
     clone.signature.clear();
@@ -114,8 +137,8 @@ pub fn revocation_signing_bytes(ann: &RevocationAnnouncement) -> Vec<u8> {
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub fn random_nonce() -> [u8; 16] {

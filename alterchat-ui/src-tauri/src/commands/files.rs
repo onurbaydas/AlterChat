@@ -6,6 +6,9 @@ pub async fn accept_file_offer(
     transfer_id: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
+    if !is_safe_transfer_id(&transfer_id) {
+        return Err("Invalid transfer id".to_string());
+    }
     state
         .tx
         .send(AppCommand::FileDecision {
@@ -22,6 +25,9 @@ pub async fn reject_file_offer(
     transfer_id: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
+    if !is_safe_transfer_id(&transfer_id) {
+        return Err("Invalid transfer id".to_string());
+    }
     state
         .tx
         .send(AppCommand::FileDecision {
@@ -42,6 +48,9 @@ pub async fn open_received_file(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
+    if !is_safe_transfer_id(&transfer_id) {
+        return Err("Invalid transfer id".to_string());
+    }
     let path = state
         .received_files
         .lock()

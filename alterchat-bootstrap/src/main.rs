@@ -53,6 +53,11 @@ const KEY_FILE: &str = "bootstrap_ed25519.key";
 fn load_or_create_keypair(dir: &Path) -> Result<Keypair, Box<dyn std::error::Error>> {
     let path = dir.join(KEY_FILE);
     if path.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
         let bytes = std::fs::read(&path)?;
         return Ok(Keypair::from_protobuf_encoding(&bytes)?);
     }

@@ -555,8 +555,8 @@ fn save_ratchet_state(
 fn current_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn my_capacity_score() -> u32 {
@@ -683,12 +683,35 @@ fn peer_can_contact(conn: &rusqlite::Connection, peer_id: &str, config: &FullCon
     }
 }
 
+const MAX_RATE_BUCKETS: usize = 2048;
+const MAX_WEBRTC_SIGNAL_BYTES: usize = 64 * 1024;
+const MAX_PLUGIN_EVENT_BYTES: usize = 64 * 1024;
+
+fn is_persistable_peer_addr(addr: &libp2p::Multiaddr) -> bool {
+    if alterchat_core::libp2p_community_tor::is_onion_multiaddr(addr) {
+        return true;
+    }
+    !addr.iter().any(|p| match p {
+        libp2p::multiaddr::Protocol::Ip4(ip) => {
+            ip.is_loopback() || ip.is_unspecified() || ip.is_link_local()
+        }
+        libp2p::multiaddr::Protocol::Ip6(ip) => ip.is_loopback() || ip.is_unspecified(),
+        _ => false,
+    })
+}
+
 fn rate_limit_allows(
     buckets: &mut HashMap<String, VecDeque<i64>>,
     peer_id: &str,
     per_minute: i64,
 ) -> bool {
     let now = current_millis();
+    if buckets.len() >= MAX_RATE_BUCKETS && !buckets.contains_key(peer_id) {
+        buckets.retain(|_, q| q.back().is_some_and(|ts| now - *ts <= 60_000));
+        if buckets.len() >= MAX_RATE_BUCKETS {
+            buckets.clear();
+        }
+    }
     let bucket = buckets.entry(peer_id.to_string()).or_default();
     while bucket.front().map(|ts| now - *ts > 60_000).unwrap_or(false) {
         bucket.pop_front();
@@ -1135,7 +1158,9 @@ pub fn run() {
                                     let _ = app_handle.emit("chat-history", history);
                                 }
 
-                                new_swarm.behaviour_mut().gossipsub.subscribe(&topic).unwrap();
+                                if let Err(e) = new_swarm.behaviour_mut().gossipsub.subscribe(&topic) {
+                                    tracing::warn!("Failed to subscribe to initial room topic: {e}");
+                                }
                                 // Revokasyon topic'ini her zaman dinle
                                 let revoke_topic = gossipsub::IdentTopic::new(alterchat_core::governance::REVOCATION_TOPIC);
                                 let _ = new_swarm.behaviour_mut().gossipsub.subscribe(&revoke_topic);
@@ -1163,28 +1188,26 @@ pub fn run() {
 
                                 match (&network_config.proxy_mode, &network_config.transport_preference) {
                                     (alterchat_core::network::ProxyMode::Direct, alterchat_core::network::TransportPreference::Tcp) => {
-                                        let _ = new_swarm.listen_on("/ip4/0.0.0.0/tcp/0".parse().unwrap());
-                                        let _ = new_swarm.listen_on(
-                                            alterchat_core::libp2p_community_tor::ONION_LISTEN_ADDR
-                                                .parse()
-                                                .unwrap(),
-                                        );
+                                        if let Ok(addr) = "/ip4/0.0.0.0/tcp/0".parse() {
+                                            let _ = new_swarm.listen_on(addr);
+                                        }
+                                        if let Ok(addr) = alterchat_core::libp2p_community_tor::ONION_LISTEN_ADDR.parse() {
+                                            let _ = new_swarm.listen_on(addr);
+                                        }
                                     }
                                     (alterchat_core::network::ProxyMode::Direct, alterchat_core::network::TransportPreference::Quic) => {
-                                        let _ = new_swarm.listen_on("/ip4/0.0.0.0/udp/0/quic-v1".parse().unwrap());
-                                        let _ = new_swarm.listen_on(
-                                            alterchat_core::libp2p_community_tor::ONION_LISTEN_ADDR
-                                                .parse()
-                                                .unwrap(),
-                                        );
+                                        if let Ok(addr) = "/ip4/0.0.0.0/udp/0/quic-v1".parse() {
+                                            let _ = new_swarm.listen_on(addr);
+                                        }
+                                        if let Ok(addr) = alterchat_core::libp2p_community_tor::ONION_LISTEN_ADDR.parse() {
+                                            let _ = new_swarm.listen_on(addr);
+                                        }
                                     }
                                     // Tor mode: never open clearnet TCP/QUIC; host only an Arti v3 onion service.
                                     (alterchat_core::network::ProxyMode::Tor, _) => {
-                                        let _ = new_swarm.listen_on(
-                                            alterchat_core::libp2p_community_tor::ONION_LISTEN_ADDR
-                                                .parse()
-                                                .unwrap(),
-                                        );
+                                        if let Ok(addr) = alterchat_core::libp2p_community_tor::ONION_LISTEN_ADDR.parse() {
+                                            let _ = new_swarm.listen_on(addr);
+                                        }
                                     }
                                     // SOCKS5 / I2P modes remain strictly outbound-only.
                                     _ => {}
@@ -1222,10 +1245,7 @@ pub fn run() {
                                             if let Ok(snapshot) = room.save() {
                                                 let _ = db::save_room(conn, &current_topic_name, &snapshot);
                                             }
-                                            let timestamp = std::time::SystemTime::now()
-                                                .duration_since(std::time::UNIX_EPOCH)
-                                                .unwrap()
-                                                .as_millis() as i64;
+                                            let timestamp = current_millis();
                                             let _ = db::index_room_message(
                                                 conn,
                                                 &current_topic_name,
@@ -1346,10 +1366,12 @@ pub fn run() {
                             }
                             AppCommand::SetBootstrap { addr } => {
                                 if let Some(conn) = &conn_opt {
-                                    let _ = db::save_setting(conn, "bootstrap_addr", &addr);
-                                    if let Some(s) = &mut swarm {
-                                        if let Ok(multiaddr) = addr.parse::<libp2p::Multiaddr>() {
-                                            let _ = s.dial(multiaddr);
+                                    if let Ok(multiaddr) = addr.trim().parse::<libp2p::Multiaddr>() {
+                                        let _ = db::save_setting(conn, "bootstrap_addr", &multiaddr.to_string());
+                                        if let Some(s) = &mut swarm {
+                                            if alterchat_core::connect_uri::addr_allowed_in_mode(&multiaddr, &active_proxy_mode) {
+                                                let _ = s.dial(multiaddr);
+                                            }
                                         }
                                     }
                                 }
@@ -1486,7 +1508,7 @@ pub fn run() {
                                                 let _ = app_handle.emit("private-message-blocked", peer_id.clone());
                                                 continue;
                                             }
-                                            let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+                                            let timestamp = current_millis();
                                             let friend_ok = db::get_friends(conn)
                                                 .unwrap_or_default()
                                                 .iter()
@@ -1551,7 +1573,7 @@ pub fn run() {
                                     // Revokasyon topic'i mi?
                                     let topic_str = message.topic.to_string();
                                     if topic_str == alterchat_core::governance::REVOCATION_TOPIC {
-                                        if let Ok(ann) = bincode::deserialize::<alterchat_core::governance::RevocationAnnouncement>(&message.data) {
+                                        if let Some(ann) = alterchat_core::governance::decode_revocation_bounded(&message.data) {
                                             // Only the signed issuer of a known invite may revoke it.
                                             let issuer_ok = db::get_invite_issuer(conn, &ann.invite_id)
                                                 .ok()
@@ -1716,18 +1738,21 @@ pub fn run() {
                                                     );
                                                 }
                                                 alterchat_core::file_transfer::P2pRequest::WebRtcSignal { signal } => {
-                                                    #[derive(serde::Serialize, Clone)]
-                                                    struct SignalPayload {
-                                                        peer_id: String,
-                                                        signal: String,
+                                                    let ok = signal.len() <= MAX_WEBRTC_SIGNAL_BYTES;
+                                                    if ok {
+                                                        #[derive(serde::Serialize, Clone)]
+                                                        struct SignalPayload {
+                                                            peer_id: String,
+                                                            signal: String,
+                                                        }
+                                                        let _ = app_handle.emit("webrtc-signal", SignalPayload {
+                                                            peer_id: peer.to_string(),
+                                                            signal,
+                                                        });
                                                     }
-                                                    let _ = app_handle.emit("webrtc-signal", SignalPayload {
-                                                        peer_id: peer.to_string(),
-                                                        signal,
-                                                    });
                                                     let _ = s.behaviour_mut().request_response.send_response(
                                                         channel,
-                                                        alterchat_core::file_transfer::P2pResponse::WebRtcAck { success: true }
+                                                        alterchat_core::file_transfer::P2pResponse::WebRtcAck { success: ok }
                                                     );
                                                 }
                                                 alterchat_core::file_transfer::P2pRequest::PrivateMessage { text, sender_nick, timestamp, ttl, pow_token } => {
@@ -1796,7 +1821,7 @@ pub fn run() {
                                                         if let Some(friend) = friends.iter().find(|f| f.peer_id == peer_id && !f.blocked) {
                                                             if let Some(pubkey_hex) = &friend.offline_pubkey {
                                                                 if let Some(pk) = decode_x25519_hex(pubkey_hex) {
-                                                                    if let Ok(envelope) = bincode::deserialize::<alterchat_core::crypto::RatchetEnvelope>(&envelope) {
+                                                                    if let Some(envelope) = alterchat_core::dm::decode_bounded::<alterchat_core::crypto::RatchetEnvelope>(&envelope, alterchat_core::dm::MAX_DM_WIRE_BYTES) {
                                                                         let mut ratchet_state = load_or_init_ratchet_state(
                                                                             conn,
                                                                             &peer_id,
@@ -1865,39 +1890,52 @@ pub fn run() {
                                                     let _ = s.behaviour_mut().request_response.send_response(channel, response);
                                                 }
                                                 alterchat_core::file_transfer::P2pRequest::CapabilityAnnouncement { peer_id, storage_node, relay_node, dht_server, media_relay, capacity_score, protocol_versions } => {
-                                                    #[derive(serde::Serialize, Clone)]
-                                                    struct CapabilityPayload {
-                                                        peer_id: String,
-                                                        capacity_score: u32,
+                                                    // Bind capability announcements to the Noise-authenticated sender and bound versions.
+                                                    let peer_matches = peer_id == peer.to_string();
+                                                    let versions_ok = protocol_versions.len() <= 16
+                                                        && protocol_versions.iter().all(|v| v.len() <= 64);
+                                                    let accepted = peer_matches && versions_ok;
+                                                    if accepted {
+                                                        #[derive(serde::Serialize, Clone)]
+                                                        struct CapabilityPayload {
+                                                            peer_id: String,
+                                                            capacity_score: u32,
+                                                        }
+                                                        if let Some(conn) = &conn_opt {
+                                                            let _ = db::save_capability(conn, &peer_id, storage_node, relay_node, dht_server, media_relay, capacity_score, &protocol_versions);
+                                                        }
+                                                        let _ = app_handle.emit("peer-capability", CapabilityPayload { peer_id, capacity_score });
                                                     }
-                                                    if let Some(conn) = &conn_opt {
-                                                        let _ = db::save_capability(conn, &peer_id, storage_node, relay_node, dht_server, media_relay, capacity_score, &protocol_versions);
-                                                    }
-                                                    let _ = app_handle.emit("peer-capability", CapabilityPayload { peer_id, capacity_score });
                                                     let _ = s.behaviour_mut().request_response.send_response(
                                                         channel,
-                                                        alterchat_core::file_transfer::P2pResponse::CapabilityAck { success: true }
+                                                        alterchat_core::file_transfer::P2pResponse::CapabilityAck { success: accepted }
                                                     );
                                                 }
                                                 alterchat_core::file_transfer::P2pRequest::OnionForward { packet } => {
+                                                    let packet_ok = (packet.len() as u64) <= alterchat_core::onion::MAX_ONION_BYTES;
                                                     let _ = app_handle.emit("onion-packet-received", (peer.to_string(), packet.len()));
                                                     let _ = s.behaviour_mut().request_response.send_response(
                                                         channel,
-                                                        alterchat_core::file_transfer::P2pResponse::OnionAck { success: true }
+                                                        alterchat_core::file_transfer::P2pResponse::OnionAck { success: packet_ok }
                                                     );
 
-                                                    // Attempt to peel the onion
-                                                    if let Ok(onion_packet) = bincode::deserialize::<alterchat_core::onion::OnionPacket>(&packet) {
+                                                    // Attempt to peel the onion with bounded deserialization
+                                                    if let Some(onion_packet) = alterchat_core::dm::decode_bounded::<alterchat_core::onion::OnionPacket>(&packet, alterchat_core::onion::MAX_ONION_BYTES) {
                                                         if let Ok(layer) = alterchat_core::onion::peel_onion(&offline_secret_bytes, &onion_packet) {
                                                             if let Some(next_hop) = layer.next_hop {
                                                                 if let Some(inner) = layer.inner_packet {
                                                                     if let Ok(next_peer) = std::str::FromStr::from_str(&next_hop) {
-                                                                        if let Ok(inner_bytes) = bincode::serialize(&inner) {
-                                                                            let _ = app_handle.emit("onion-forwarding", (peer.to_string(), next_hop.clone()));
-                                                                            s.behaviour_mut().request_response.send_request(
-                                                                                &next_peer,
-                                                                                alterchat_core::file_transfer::P2pRequest::OnionForward { packet: inner_bytes }
-                                                                            );
+                                                                        // Prevent self-loops and immediate ping-pong reflection.
+                                                                        let not_self = next_hop != my_peer_id;
+                                                                        let not_sender = next_peer != peer;
+                                                                        if not_self && not_sender {
+                                                                            if let Ok(inner_bytes) = bincode::serialize(&inner) {
+                                                                                let _ = app_handle.emit("onion-forwarding", (peer.to_string(), next_hop.clone()));
+                                                                                s.behaviour_mut().request_response.send_request(
+                                                                                    &next_peer,
+                                                                                    alterchat_core::file_transfer::P2pRequest::OnionForward { packet: inner_bytes }
+                                                                                );
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
@@ -1920,7 +1958,7 @@ pub fn run() {
                                                                                             // The claimed sender id is inside the envelope: only accept it
                                                                                             // if the envelope was sealed with that friend's stored key.
                                                                                             if let Some(pk) = decode_x25519_hex(pubkey_hex).filter(|pk| *pk == sender_pubkey) {
-                                                                                                if let Ok(envelope) = bincode::deserialize::<alterchat_core::crypto::RatchetEnvelope>(&envelope) {
+                                                                                                if let Some(envelope) = alterchat_core::dm::decode_bounded::<alterchat_core::crypto::RatchetEnvelope>(&envelope, alterchat_core::dm::MAX_DM_WIRE_BYTES) {
                                                                                                     let mut ratchet_state = load_or_init_ratchet_state(conn, &peer_id, &my_peer_id, &offline_secret_bytes, &pk);
                                                                                                     if let Ok(plaintext) = alterchat_core::crypto::ratchet_decrypt(&mut ratchet_state, &envelope) {
                                                                                                         if let Ok(text) = String::from_utf8(plaintext) {
@@ -1947,10 +1985,13 @@ pub fn run() {
                                                     }
                                                 }
                                                 alterchat_core::file_transfer::P2pRequest::PluginEvent { plugin_id, event_json } => {
-                                                    let _ = app_handle.emit("plugin-event", (plugin_id, event_json));
+                                                    let ok = plugin_id.len() <= 128 && event_json.len() <= MAX_PLUGIN_EVENT_BYTES;
+                                                    if ok {
+                                                        let _ = app_handle.emit("plugin-event", (plugin_id, event_json));
+                                                    }
                                                     let _ = s.behaviour_mut().request_response.send_response(
                                                         channel,
-                                                        alterchat_core::file_transfer::P2pResponse::PluginEventAck { success: true }
+                                                        alterchat_core::file_transfer::P2pResponse::PluginEventAck { success: ok }
                                                     );
                                                 }
                                                 alterchat_core::file_transfer::P2pRequest::PowChallenge { challenge_id, difficulty_bits: _, nonce: _ } => {
@@ -1970,7 +2011,7 @@ pub fn run() {
                                                 alterchat_core::file_transfer::P2pRequest::RoomSyncRequest { room_tag, heads } => {
                                                     // Unknown room or bad request -> empty response.
                                                     let mut response = alterchat_core::file_transfer::P2pResponse::RoomSyncResponse { payload: Vec::new(), more: false };
-                                                    if room_tag == room.sync_tag() {
+                                                    if room_tag.len() == 32 && heads.len() <= crdt::MAX_SYNC_HEADS && room_tag == room.sync_tag() {
                                                         if let Ok(chunk) = room.sync_response(&heads) {
                                                             let payload = if chunk.payload.is_empty() {
                                                                 Vec::new()
@@ -2055,12 +2096,14 @@ pub fn run() {
                             SwarmEvent::Behaviour(network::AlterChatBehaviourEvent::Identify(libp2p::identify::Event::Received { peer_id, info, .. })) => {
                                 if let Some(s) = &mut swarm {
                                     for addr in &info.listen_addrs {
-                                        s.behaviour_mut().kademlia.add_address(&peer_id, addr.clone());
-                                        // PEX: peer adresini SQLite'a kaydet (gelecek oturumlar için)
-                                        if let Some(conn) = &conn_opt {
-                                            if let Ok(bound) = alterchat_core::connect_uri::validate_and_bind_multiaddr(addr.clone(), peer_id) {
-                                                let ts = current_millis();
-                                                let _ = db::save_known_peer(conn, &peer_id.to_string(), &bound.to_string(), ts);
+                                        if is_persistable_peer_addr(addr) {
+                                            s.behaviour_mut().kademlia.add_address(&peer_id, addr.clone());
+                                            // PEX: peer adresini SQLite'a kaydet (gelecek oturumlar için)
+                                            if let Some(conn) = &conn_opt {
+                                                if let Ok(bound) = alterchat_core::connect_uri::validate_and_bind_multiaddr(addr.clone(), peer_id) {
+                                                    let ts = current_millis();
+                                                    let _ = db::save_known_peer(conn, &peer_id.to_string(), &bound.to_string(), ts);
+                                                }
                                             }
                                         }
                                     }
@@ -2132,4 +2175,82 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_profile_paths_handles_whole_and_db_only_wipe() {
+        let base = std::env::temp_dir().join(format!("alterchat-wipe-{}", std::process::id()));
+        let tor_dir = base.join("tor");
+        let storage_dir = base.join("storage");
+        std::fs::create_dir_all(&tor_dir).unwrap();
+        std::fs::create_dir_all(&storage_dir).unwrap();
+        let db = base.join("profile.db");
+        let keypair = base.join("keypair.bin");
+        let salt = base.join("db.salt");
+        std::fs::write(&db, b"dbdata").unwrap();
+        std::fs::write(&keypair, b"kpdata").unwrap();
+        std::fs::write(&salt, b"saltdata").unwrap();
+        std::fs::write(tor_dir.join("hs.key"), b"onion").unwrap();
+
+        let db_str = db.to_string_lossy().into_owned();
+        let whole = active_profile_paths(Some(&db_str), true);
+        assert_eq!(whole, vec![base.clone()]);
+
+        let msg_only = active_profile_paths(Some(&db_str), false);
+        assert!(msg_only.contains(&db));
+        assert!(msg_only.contains(&storage_dir));
+        assert!(!msg_only.contains(&keypair));
+        assert!(!msg_only.contains(&salt));
+
+        for p in msg_only {
+            wipe_path(&p);
+        }
+        assert!(!db.exists());
+        assert!(
+            keypair.exists(),
+            "message_db_only must preserve keypair.bin"
+        );
+        assert!(salt.exists(), "message_db_only must preserve db.salt");
+
+        wipe_path(&base);
+        assert!(!base.exists(), "whole profile wipe must remove tor dir too");
+    }
+
+    #[test]
+    fn rate_limiter_enforces_limit_and_caps_tracked_peers() {
+        let mut buckets: HashMap<String, VecDeque<i64>> = HashMap::new();
+        assert!(rate_limit_allows(&mut buckets, "peer-1", 2));
+        assert!(rate_limit_allows(&mut buckets, "peer-1", 2));
+        assert!(!rate_limit_allows(&mut buckets, "peer-1", 2));
+
+        for i in 0..=MAX_RATE_BUCKETS {
+            let _ = rate_limit_allows(&mut buckets, &format!("sybil-{i}"), 5);
+        }
+        assert!(buckets.len() <= MAX_RATE_BUCKETS);
+    }
+
+    #[test]
+    fn persistable_peer_addr_skips_loopback_and_keeps_onion_and_public() {
+        assert!(is_persistable_peer_addr(
+            &"/dns/vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion/tcp/4001"
+                .parse()
+                .unwrap()
+        ));
+        assert!(is_persistable_peer_addr(
+            &"/ip4/203.0.113.10/tcp/4001".parse().unwrap()
+        ));
+        assert!(!is_persistable_peer_addr(
+            &"/ip4/127.0.0.1/tcp/4001".parse().unwrap()
+        ));
+        assert!(!is_persistable_peer_addr(
+            &"/ip4/0.0.0.0/tcp/4001".parse().unwrap()
+        ));
+        assert!(!is_persistable_peer_addr(
+            &"/ip6/::1/tcp/4001".parse().unwrap()
+        ));
+    }
 }
