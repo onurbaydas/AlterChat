@@ -760,6 +760,14 @@ struct ProfileConfigExport {
     raw_settings: Vec<(String, String)>,
 }
 
+fn legacy_dm_allowed(conn: &rusqlite::Connection) -> bool {
+    db::load_setting(conn, "allow_legacy_plaintext_dm")
+        .ok()
+        .flatten()
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false)
+}
+
 fn cleanup_expired_storage(conn: &rusqlite::Connection) {
     if let Ok(expired) = db::expired_stored_chunks(conn) {
         for (chunk_hash, path) in expired {
@@ -920,10 +928,17 @@ pub fn run() {
                 // Heads announcement / catch-up for the active group room.
                 let mut room_sync_interval = tokio::time::interval(std::time::Duration::from_secs(30));
                 const ROOM_SYNC_FANOUT: usize = 8;
+                let mut storage_cleanup_ticks: u64 = 0;
 
                 loop {
                     tokio::select! {
                         _ = dht_check_interval.tick() => {
+                            storage_cleanup_ticks = storage_cleanup_ticks.wrapping_add(1);
+                            if storage_cleanup_ticks.is_multiple_of(20) {
+                                if let Some(conn) = &conn_opt {
+                                    cleanup_expired_storage(conn);
+                                }
+                            }
                             if let (Some(conn), Some(s)) = (&conn_opt, &mut swarm) {
                                 let ctx = dm_runtime::DmCtx { app: &app_handle, offline_secret: &offline_secret_bytes };
                                 dm_rt.on_tick(conn, s, &ctx);
@@ -1044,6 +1059,7 @@ pub fn run() {
                                         continue;
                                     }
                                 };
+                                cleanup_expired_storage(&conn);
                                 let Ok(ed_keypair) = keypair.clone().try_into_ed25519() else {
                                     let _ = app_handle.emit("session-error", "Identity key is not Ed25519".to_string());
                                     continue;
@@ -1243,16 +1259,20 @@ pub fn run() {
                                             // Only the new signed change goes on the wire; padded.
                                             let padded = alterchat_core::traffic::pad_message(&bytes);
                                             if let Ok(snapshot) = room.save() {
-                                                let _ = db::save_room(conn, &current_topic_name, &snapshot);
+                                                if let Err(e) = db::save_room(conn, &current_topic_name, &snapshot) {
+                                                    tracing::warn!("Failed to persist room snapshot for {current_topic_name}: {e}");
+                                                }
                                             }
                                             let timestamp = current_millis();
-                                            let _ = db::index_room_message(
+                                            if let Err(e) = db::index_room_message(
                                                 conn,
                                                 &current_topic_name,
                                                 &nick,
                                                 &text,
                                                 timestamp,
-                                            );
+                                            ) {
+                                                tracing::warn!("Failed to index room message in {current_topic_name}: {e}");
+                                            }
                                             if let Err(e) = s.behaviour_mut().gossipsub.publish(topic.clone(), padded) {
                                                 // e.g. no subscribed peers yet; they catch up via RoomSyncRequest.
                                                 eprintln!("[AlterChat] room publish failed: {e:?}");
@@ -1529,7 +1549,9 @@ pub fn run() {
                                             // onion relays or the signed DHT mailbox (see dm_runtime.rs).
                                             let ctx = dm_runtime::DmCtx { app: &app_handle, offline_secret: &offline_secret_bytes };
                                             if dm_rt.send(conn, s, &ctx, &peer_id, plaintext, use_onion) {
-                                                let _ = db::save_private_message(conn, &peer_id, true, &text, timestamp, ttl);
+                                                if let Err(e) = db::save_private_message(conn, &peer_id, true, &text, timestamp, ttl) {
+                                                    tracing::warn!("Failed to persist outgoing private message for {peer_id}: {e}");
+                                                }
                                             }
                                         }
                                     }
@@ -1756,6 +1778,14 @@ pub fn run() {
                                                     );
                                                 }
                                                 alterchat_core::file_transfer::P2pRequest::PrivateMessage { text, sender_nick, timestamp, ttl, pow_token } => {
+                                                    if !conn_opt.as_ref().map(legacy_dm_allowed).unwrap_or(false) {
+                                                        tracing::warn!("Rejected legacy plaintext DM from peer {peer} (opt-in disabled)");
+                                                        let _ = s.behaviour_mut().request_response.send_response(
+                                                            channel,
+                                                            alterchat_core::file_transfer::P2pResponse::PrivateMessageAck { success: false }
+                                                        );
+                                                        continue;
+                                                    }
                                                     tracing::warn!("Received legacy plaintext DM from peer {peer}; this path is deprecated.");
                                                     if let Some(conn) = &conn_opt {
                                                         let friends = db::get_friends(conn).unwrap_or_default();
@@ -1814,6 +1844,14 @@ pub fn run() {
                                                     );
                                                 }
                                                 alterchat_core::file_transfer::P2pRequest::RatchetPrivateMessage { envelope, sender_nick, timestamp, ttl } => {
+                                                    if !conn_opt.as_ref().map(legacy_dm_allowed).unwrap_or(false) {
+                                                        tracing::warn!("Rejected legacy RatchetPrivateMessage from peer {peer} (opt-in disabled)");
+                                                        let _ = s.behaviour_mut().request_response.send_response(
+                                                            channel,
+                                                            alterchat_core::file_transfer::P2pResponse::RatchetPrivateMessageAck { success: false }
+                                                        );
+                                                        continue;
+                                                    }
                                                     let mut success = false;
                                                     if let Some(conn) = &conn_opt {
                                                         let peer_id = peer.to_string();
@@ -2102,7 +2140,9 @@ pub fn run() {
                                             if let Some(conn) = &conn_opt {
                                                 if let Ok(bound) = alterchat_core::connect_uri::validate_and_bind_multiaddr(addr.clone(), peer_id) {
                                                     let ts = current_millis();
-                                                    let _ = db::save_known_peer(conn, &peer_id.to_string(), &bound.to_string(), ts);
+                                                    if let Err(e) = db::save_known_peer(conn, &peer_id.to_string(), &bound.to_string(), ts) {
+                                                        tracing::warn!("Failed to persist known peer {peer_id}: {e}");
+                                                    }
                                                 }
                                             }
                                         }
@@ -2158,10 +2198,27 @@ pub fn run() {
                                     let ctx = dm_runtime::DmCtx { app: &app_handle, offline_secret: &offline_secret_bytes };
                                     dm_rt.on_connected(conn, s, &ctx, &peer_id);
                                 }
-                                // Room catch-up once per newly connected peer.
+                                // Room catch-up and revocation sync once per newly connected peer.
                                 if num_established.get() == 1 {
                                     if let Some(s) = &mut swarm {
                                         request_room_sync(s, &mut room, &peer_id);
+                                        let rev_key = alterchat_core::crypto::get_dht_revocation_key(&current_topic_name);
+                                        if let Some(conn) = &conn_opt {
+                                            if let Ok(ids) = db::list_revoked_invite_ids(conn) {
+                                                if !ids.is_empty() {
+                                                    if let Ok(ids_json) = serde_json::to_string(&ids) {
+                                                        let record = libp2p::kad::Record {
+                                                            key: rev_key.clone(),
+                                                            value: ids_json.into_bytes(),
+                                                            publisher: None,
+                                                            expires: None,
+                                                        };
+                                                        let _ = s.behaviour_mut().kademlia.put_record(record, libp2p::kad::Quorum::One);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        let _ = s.behaviour_mut().kademlia.get_record(rev_key);
                                     }
                                 }
                             }
@@ -2175,11 +2232,18 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app_handle, event| {
+        .run(|app_handle, event| {
             if matches!(
                 event,
                 tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
             ) {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    if let Ok(mut guard) = state.db_key.try_lock() {
+                        if let Some(mut k) = guard.take() {
+                            zeroize::Zeroize::zeroize(&mut k);
+                        }
+                    }
+                }
                 profile::cleanup_amnesic_dirs();
             }
         });
@@ -2260,5 +2324,15 @@ mod tests {
         assert!(!is_persistable_peer_addr(
             &"/ip6/::1/tcp/4001".parse().unwrap()
         ));
+    }
+
+    #[test]
+    fn legacy_dm_disabled_by_default_and_opt_in_enabled() {
+        let conn = db::init_db(":memory:", "test-key").unwrap();
+        assert!(!legacy_dm_allowed(&conn));
+        db::save_setting(&conn, "allow_legacy_plaintext_dm", "false").unwrap();
+        assert!(!legacy_dm_allowed(&conn));
+        db::save_setting(&conn, "allow_legacy_plaintext_dm", "true").unwrap();
+        assert!(legacy_dm_allowed(&conn));
     }
 }

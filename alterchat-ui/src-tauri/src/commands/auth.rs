@@ -73,9 +73,9 @@ pub async fn login_profile(
     state
         .tx
         .send(AppCommand::StartSession {
-            db_path: resolved.db_path,
-            db_key: resolved.db_key,
-            keypair: resolved.keypair,
+            db_path: resolved.db_path.clone(),
+            db_key: resolved.db_key.clone(),
+            keypair: resolved.keypair.clone(),
         })
         .await
         .map_err(|e| e.to_string())?;

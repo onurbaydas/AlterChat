@@ -34,6 +34,12 @@ pub struct ResolvedProfile {
     pub amnesic: bool,
 }
 
+impl Drop for ResolvedProfile {
+    fn drop(&mut self) {
+        self.db_key.zeroize();
+    }
+}
+
 fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     let mut buf = [0u8; N];
     getrandom::fill(&mut buf).map_err(|e| format!("OS RNG failure: {e}"))?;

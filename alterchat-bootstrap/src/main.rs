@@ -46,6 +46,15 @@ struct BootstrapBehaviour {
 }
 
 const KEY_FILE: &str = "bootstrap_ed25519.key";
+const MAX_RECORD_KEY_BYTES: usize = 256;
+const MAX_RECORD_VALUE_BYTES: usize = 16 * 1024;
+
+fn accept_bootstrap_record(key: &[u8], value: &[u8]) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_RECORD_KEY_BYTES
+        && !value.is_empty()
+        && value.len() <= MAX_RECORD_VALUE_BYTES
+}
 
 /// Load the node identity from disk, or create and persist a new one.
 ///
@@ -121,6 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut cfg = kad::Config::new(kad::PROTOCOL_NAME);
     cfg.set_query_timeout(Duration::from_secs(5 * 60));
+    cfg.set_record_filtering(kad::StoreInserts::FilterBoth);
     let store = kad::store::MemoryStore::new(local_peer_id);
     let mut kademlia = kad::Behaviour::with_config(local_peer_id, store, cfg);
     kademlia.set_mode(Some(kad::Mode::Server));
@@ -235,11 +245,59 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
+                SwarmEvent::Behaviour(BootstrapBehaviourEvent::Kademlia(kad::Event::InboundRequest {
+                    request,
+                })) => {
+                    use libp2p::kad::store::RecordStore;
+                    match request {
+                        kad::InboundRequest::PutRecord {
+                            record: Some(record),
+                            ..
+                        } => {
+                            if accept_bootstrap_record(record.key.as_ref(), &record.value) {
+                                let _ = swarm.behaviour_mut().kademlia.store_mut().put(record);
+                            }
+                        }
+                        kad::InboundRequest::AddProvider {
+                            record: Some(record),
+                        } => {
+                            let k = record.key.as_ref();
+                            if !k.is_empty() && k.len() <= MAX_RECORD_KEY_BYTES {
+                                let _ = swarm
+                                    .behaviour_mut()
+                                    .kademlia
+                                    .store_mut()
+                                    .add_provider(record);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 SwarmEvent::ConnectionEstablished { peer_id, .. } => {
                     println!("Peer connected: {peer_id}");
                 }
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_record_filter_enforces_size_bounds() {
+        assert!(accept_bootstrap_record(b"valid-key", b"valid-val"));
+        assert!(!accept_bootstrap_record(b"", b"val"));
+        assert!(!accept_bootstrap_record(b"key", b""));
+        assert!(!accept_bootstrap_record(
+            &vec![b'k'; MAX_RECORD_KEY_BYTES + 1],
+            b"val"
+        ));
+        assert!(!accept_bootstrap_record(
+            b"key",
+            &vec![b'v'; MAX_RECORD_VALUE_BYTES + 1]
+        ));
     }
 }

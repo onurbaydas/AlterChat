@@ -119,6 +119,7 @@ function App() {
   const [acceptRelay, setAcceptRelay] = useState(false);
   const [experimentalMediaE2ee, setExperimentalMediaE2ee] = useState(false);
   const [mediaE2eeDegraded, setMediaE2eeDegraded] = useState(false);
+  const [uiError, setUiError] = useState<string | null>(null);
   const [settingsTab, setSettingsTab] = useState<'identity'|'network'|'privacy'|'rooms'|'storage'|'media'|'advanced'|'about'>('identity');
   const [appVersion, setAppVersion] = useState<string>("0.1.0");
   const [friendIdInput, setFriendIdInput] = useState("");
@@ -435,16 +436,22 @@ function App() {
     // Backend errors that previously failed silently
     const unlistenSessionError = listen<string>("session-error", (e) => {
       setNetworkStatus("offline");
-      alert(tRef.current.sessionError(e.payload));
+      setUiError(tRef.current.sessionError(e.payload));
     });
     const unlistenRoomJoinFailed = listen<string>("room-join-failed", (e) => {
-      alert(tRef.current.roomJoinFailed(e.payload));
+      setUiError(tRef.current.roomJoinFailed(e.payload));
+    });
+    const unlistenRoomSendFailed = listen<string>("room-send-failed", (e) => {
+      setUiError(String(e.payload));
+    });
+    const unlistenRoomActionDenied = listen<string>("room-action-denied", (e) => {
+      setUiError(`Permission denied: ${e.payload}`);
     });
     const unlistenDmNeedsKey = listen<string>("dm-requires-pubkey", (e) => {
       alert(tRef.current.dmNeedsKey(e.payload.substring(0, 8)));
     });
     const unlistenDmFailed = listen<{ peer_id: string; reason: string }>("dm-delivery-failed", (e) => {
-      alert(tRef.current.dmFailed(e.payload.peer_id.substring(0, 8), e.payload.reason));
+      setUiError(tRef.current.dmFailed(e.payload.peer_id.substring(0, 8), e.payload.reason));
     });
     const updateTransfer = (id: string, patch: Partial<FileTransferItem>) =>
       setFileTransfers(prev => prev[id] ? { ...prev, [id]: { ...prev[id], ...patch } } : prev);
@@ -474,6 +481,8 @@ function App() {
     return () => {
       unlistenSessionError.then(f => f());
       unlistenRoomJoinFailed.then(f => f());
+      unlistenRoomSendFailed.then(f => f());
+      unlistenRoomActionDenied.then(f => f());
       unlistenDmNeedsKey.then(f => f());
       unlistenDmFailed.then(f => f());
       unlistenDmBlocked.then(f => f());
@@ -775,7 +784,11 @@ function App() {
     const effectiveTtl = selectedTtl ?? roomDefaultTtl ?? null;
 
     if (activeContext.type === 'group') {
-      await invoke("send_message", { text: input, nick: myNick || peerId.substring(0,6), ttl: effectiveTtl });
+      try {
+        await invoke("send_message", { text: input, nick: myNick || peerId.substring(0,6), ttl: effectiveTtl });
+      } catch (err) {
+        setUiError(String(err));
+      }
     }
     if (activeContext.type === 'friend') {
       const targetPeer = activeContext.id;
@@ -808,7 +821,10 @@ function App() {
       setActiveContext({ type: 'group', id: joinName });
       setShowJoin(false);
       setJoinName(""); setJoinPassword("");
-    } catch (err) { console.error("Join group error", err); }
+    } catch (err) {
+      console.error("Join group error", err);
+      setUiError(String(err));
+    }
   };
 
   const applyConnectCode = async (raw: string) => {
@@ -1524,7 +1540,7 @@ function App() {
             <div key={g.channel_name} 
                  className={`nav-item ${activeContext.type === 'group' && activeContext.id === g.channel_name ? 'active' : ''}`}
                  onClick={() => {
-                    invoke("join_channel", { name: g.channel_name, password: g.password || null }).catch(console.error);
+                    invoke("join_channel", { name: g.channel_name, password: g.password || null }).catch(err => setUiError(String(err)));
                     setActiveContext({type: 'group', id: g.channel_name});
                  }}>
               <div className="nav-icon">⬡</div>
@@ -1774,6 +1790,40 @@ function App() {
       {/* #9/#14 Vault Export Modal */}
       {showVaultExport && (
         <VaultExport onClose={() => setShowVaultExport(false)} lang={lang} />
+      )}
+
+      {/* Dismissible UI Error Banner */}
+      {uiError && (
+        <div
+          role="alert"
+          style={{
+            position: 'fixed',
+            top: 12,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 1300,
+            background: 'var(--bg-secondary, #2d1414)',
+            color: 'var(--danger, #f87171)',
+            border: '1px solid var(--danger, #f87171)',
+            borderRadius: 6,
+            padding: '8px 14px',
+            fontSize: 12,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            maxWidth: '80vw',
+          }}
+        >
+          <span>⚠ {uiError}</span>
+          <button
+            type="button"
+            onClick={() => setUiError(null)}
+            style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: 14, padding: 0 }}
+            aria-label="Close error"
+          >
+            ×
+          </button>
+        </div>
       )}
 
       {/* WebRTC Media E2EE Degraded-Mode Warning */}
