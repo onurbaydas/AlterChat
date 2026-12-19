@@ -1,0 +1,55 @@
+# OSV-Scanner configuration mirroring audited exceptions in .cargo/audit.toml.
+# Every entry below is either an upstream arti 0.48 advisory without a
+# selectable patched release yet or an unmaintained-status notice pulled in
+# transitively. New/fixable CVEs are NOT ignored.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0459"
+ignoreUntil = 2027-06-01
+reason = "libsqlite3-sys 0.38 via arti 0.48 (tor-dirmgr requires rusqlite >=0.36,<0.41); AlterChat only opens its own SQLCipher profile DB. Mirrors .cargo/audit.toml."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2023-0071"
+ignoreUntil = 2027-06-01
+reason = "rsa 0.9 via arti 0.48 (tor-llcrypto); client only verifies Tor directory/relay signatures and never decrypts with a local RSA private key. Mirrors .cargo/audit.toml."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0387"
+ignoreUntil = 2027-06-01
+reason = "crypto-bigint 0.5 optional dependency of ssh-key-fork-arti recorded in Cargo.lock but not compiled into AlterChat targets. Mirrors .cargo/audit.toml."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0141"
+ignoreUntil = 2027-06-01
+reason = "bincode unmaintained notice (not a CVE); AlterChat uses bounded decoding (decode_bounded / DefaultOptions::with_limit) on all untrusted inputs."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-06-01
+reason = "chrono unmaintained notice (transitive dependency, not a CVE)."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0542"
+ignoreUntil = 2027-06-01
+reason = "humantime unmaintained notice (transitive dependency, not a CVE)."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+ignoreUntil = 2027-06-01
+reason = "paste proc-macro unmaintained notice (transitive dependency, not a CVE)."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+ignoreUntil = 2027-06-01
+reason = "zvariant unmaintained notice via zbus/Tauri (transitive dependency, not a CVE)."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+ignoreUntil = 2027-06-01
+reason = "zbus_names unmaintained notice via zbus/Tauri (transitive dependency, not a CVE)."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+ignoreUntil = 2027-06-01
+reason = "zvariant_derive unmaintained notice via zbus/Tauri (transitive dependency, not a CVE)."
+
