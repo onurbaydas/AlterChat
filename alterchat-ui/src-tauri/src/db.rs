@@ -1095,10 +1095,11 @@ pub fn increment_invite_use(conn: &Connection, invite_id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn list_invites(conn: &Connection, room_id: &str) -> Result<Vec<String>> {
-    let mut stmt =
-        conn.prepare("SELECT token_json FROM room_invites WHERE room_id = ?1 AND revoked = 0")?;
-    let rows = stmt.query_map(params![room_id], |row| row.get(0))?;
+pub fn list_invites(conn: &Connection, room_id: &str) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT invite_id, token_json FROM room_invites WHERE room_id = ?1 AND revoked = 0 ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map(params![room_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let mut invites = Vec::new();
     for row in rows {
         invites.push(row?);

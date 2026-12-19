@@ -132,7 +132,7 @@ pub async fn accept_invite(
 pub async fn list_invites(
     room_id: String,
     state: tauri::State<'_, AppState>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<(String, String)>, String> {
     let path_guard = state.db_path.lock().await;
     let path = path_guard.as_ref().ok_or("Not logged in")?;
     let key_guard = state.db_key.lock().await;

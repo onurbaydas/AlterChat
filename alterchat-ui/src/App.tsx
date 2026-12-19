@@ -160,6 +160,8 @@ function App() {
   const [showTrustGraph, setShowTrustGraph] = useState(false);
   // #9/#14 Vault Export
   const [showVaultExport, setShowVaultExport] = useState(false);
+  const [showInvitesModal, setShowInvitesModal] = useState(false);
+  const [roomInvites, setRoomInvites] = useState<Array<{ id: string; raw: string; issuer: string; expiresAt: number | null; maxUses: number | null }>>([]);
   // #11 Anonim kanal
   const [anonChannelName, setAnonChannelName] = useState("");
   // #16 Ağ ban bildirimi
@@ -181,11 +183,13 @@ function App() {
         setShowSettings(false);
       } else if (showContextSettings) {
         setShowContextSettings(false);
+      } else if (showInvitesModal) {
+        setShowInvitesModal(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showAddFriend, showJoin, showSettings, showContextSettings]);
+  }, [showAddFriend, showJoin, showSettings, showContextSettings, showInvitesModal]);
 
   useEffect(() => {
     return () => {
@@ -1040,6 +1044,40 @@ function App() {
     }
   };
 
+  const handleOpenInvites = async () => {
+    if (activeContext.type !== 'group') return;
+    try {
+      const rows = await invoke<[string, string][]>("list_invites", { roomId: activeContext.id });
+      const parsed = rows.map(([id, raw]) => {
+        try {
+          const tok = JSON.parse(raw);
+          return {
+            id,
+            raw,
+            issuer: typeof tok.issuer_peer_id === 'string' ? tok.issuer_peer_id : '',
+            expiresAt: typeof tok.expires_at === 'number' ? tok.expires_at : null,
+            maxUses: typeof tok.max_uses === 'number' ? tok.max_uses : null,
+          };
+        } catch {
+          return { id, raw, issuer: '', expiresAt: null, maxUses: null };
+        }
+      });
+      setRoomInvites(parsed);
+      setShowInvitesModal(true);
+    } catch (err) {
+      setUiError(String(err));
+    }
+  };
+
+  const handleRevokeInvite = async (inviteId: string) => {
+    try {
+      await invoke("revoke_invite_network", { inviteId });
+      setRoomInvites(prev => prev.filter(inv => inv.id !== inviteId));
+    } catch (err) {
+      setUiError(String(err));
+    }
+  };
+
   const handleAcceptInvite = async () => {
     const tokenJson = window.prompt(t.invitePastePrompt);
     if (!tokenJson) return;
@@ -1606,6 +1644,7 @@ function App() {
             {activeContext.type === 'group' && (
               <>
                 <button className="icon-btn" title={t.createInvite} onClick={handleCreateInvite}>✉️</button>
+                <button className="icon-btn" title={t.manageInvites} onClick={handleOpenInvites}>🎟️</button>
                 <button className="icon-btn" title={t.groupAudioCall} onClick={() => handleStartCall('audio')} disabled={inCall}>📞</button>
                 <button className="icon-btn" title={t.groupVideoCall} onClick={() => handleStartCall('video')} disabled={inCall}>📹</button>
               </>
@@ -1790,6 +1829,39 @@ function App() {
       {/* #9/#14 Vault Export Modal */}
       {showVaultExport && (
         <VaultExport onClose={() => setShowVaultExport(false)} lang={lang} />
+      )}
+
+      {/* Room Invites Inspect & Revoke Modal */}
+      {showInvitesModal && (
+        <div className="modal-overlay" onClick={() => setShowInvitesModal(false)}>
+          <div className="modal glass-panel" onClick={e => e.stopPropagation()} style={{ maxWidth: 520, width: '90vw' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>{t.roomInvitesTitle}</h3>
+              <button className="icon-btn" onClick={() => setShowInvitesModal(false)}>×</button>
+            </div>
+            {roomInvites.length === 0 ? (
+              <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>{t.noActiveInvites}</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 320, overflowY: 'auto' }}>
+                {roomInvites.map(inv => (
+                  <div key={inv.id} style={{ border: '1px solid var(--border-color, #333)', borderRadius: 6, padding: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                    <div style={{ fontSize: 12, minWidth: 0 }}>
+                      <div style={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>ID: {inv.id.substring(0, 16)}…</div>
+                      <div style={{ color: 'var(--text-muted)' }}>
+                        {inv.expiresAt ? new Date(inv.expiresAt).toLocaleString() : t.inviteNoExpiry}
+                        {inv.maxUses !== null ? ` · ${t.inviteUsesLabel}: ${inv.maxUses}` : ''}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                      <button type="button" className="btn-secondary" onClick={() => navigator.clipboard?.writeText(inv.raw)}>📋</button>
+                      <button type="button" className="btn-secondary" style={{ color: 'var(--accent-red, #f87171)' }} onClick={() => handleRevokeInvite(inv.id)}>{t.revokeInvite}</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Dismissible UI Error Banner */}
