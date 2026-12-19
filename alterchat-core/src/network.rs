@@ -198,6 +198,7 @@ pub struct AlterChatBehaviour {
     /// Hole punching; disabled in Tor/SOCKS5/I2P mode, where every dial goes
     /// through the proxy and connections stay on the relay circuit.
     pub dcutr: Toggle<dcutr::Behaviour>,
+    pub connection_limits: libp2p_connection_limits::Behaviour,
 }
 
 pub async fn create_swarm(
@@ -286,7 +287,9 @@ pub async fn create_swarm(
             StreamProtocol::new("/alterchat/p2p/1.0.0"),
             ProtocolSupport::Full,
         )],
-        request_response::Config::default(),
+        request_response::Config::default()
+            .with_request_timeout(Duration::from_secs(30))
+            .with_max_concurrent_streams(64),
     );
 
     // NAT traversal: relay sunucu (her node başkaları için relay yapabilir) + relay istemci + dcutr
@@ -297,6 +300,15 @@ pub async fn create_swarm(
     let (relay_transport, relay_client) = relay::client::new(local_peer_id);
     let dcutr = Toggle::from((!anonymised).then(|| dcutr::Behaviour::new(local_peer_id)));
 
+    let connection_limits = libp2p_connection_limits::Behaviour::new(
+        libp2p_connection_limits::ConnectionLimits::default()
+            .with_max_pending_incoming(Some(32))
+            .with_max_pending_outgoing(Some(32))
+            .with_max_established_incoming(Some(128))
+            .with_max_established(Some(256))
+            .with_max_established_per_peer(Some(4)),
+    );
+
     let behaviour = AlterChatBehaviour {
         gossipsub,
         mdns,
@@ -306,6 +318,7 @@ pub async fn create_swarm(
         relay_server,
         relay_client,
         dcutr,
+        connection_limits,
     };
 
     if let Some(socks) = socks_config {

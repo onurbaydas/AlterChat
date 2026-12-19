@@ -42,6 +42,7 @@ struct BootstrapBehaviour {
     identify: identify::Behaviour,
     ping: ping::Behaviour,
     relay: Toggle<relay::Behaviour>,
+    connection_limits: libp2p_connection_limits::Behaviour,
 }
 
 const KEY_FILE: &str = "bootstrap_ed25519.key";
@@ -146,11 +147,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         relay::Behaviour::new(local_peer_id, cfg)
     });
 
+    let connection_limits = libp2p_connection_limits::Behaviour::new(
+        libp2p_connection_limits::ConnectionLimits::default()
+            .with_max_pending_incoming(Some(64))
+            .with_max_pending_outgoing(Some(64))
+            .with_max_established_incoming(Some(256))
+            .with_max_established(Some(512))
+            .with_max_established_per_peer(Some(4)),
+    );
+
     let behaviour = BootstrapBehaviour {
         kademlia,
         identify,
         ping: ping::Behaviour::default(),
         relay: Toggle::from(relay),
+        connection_limits,
     };
 
     let mut swarm = SwarmBuilder::with_existing_identity(keypair)
