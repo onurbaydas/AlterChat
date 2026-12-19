@@ -1117,6 +1117,7 @@ pub fn run() {
                                     protocol_versions: vec!["/alterchat/p2p/1.0.0".to_string()],
                                     tor_data_dir,
                                     onion_service_enabled: true,
+                                    upnp_enabled: true,
                                 };
                                 swarm = None;
                                 nat = None;
@@ -2228,6 +2229,11 @@ pub fn run() {
                                         let _ = s.behaviour_mut().kademlia.get_record(rev_key);
                                     }
                                 }
+                            }
+                            SwarmEvent::Behaviour(network::AlterChatBehaviourEvent::Upnp(
+                                libp2p::upnp::Event::NewExternalAddr { external_addr, .. },
+                            )) => {
+                                tracing::info!("UPnP mapped external address: {external_addr}");
                             }
                             _ => {}
                         }
