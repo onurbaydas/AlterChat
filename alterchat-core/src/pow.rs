@@ -100,6 +100,18 @@ mod tests {
 
         assert!(token.verify(resource, difficulty, 60));
         assert!(!token.verify("wrong_room", difficulty, 60)); // Wrong resource
-        assert!(!token.verify(resource, difficulty + 8, 60)); // Higher difficulty should fail
+
+        // A higher difficulty must fail. `difficulty + 8` used to be checked
+        // here, but the minted hash meets that by chance 1 time in 256, so
+        // test one bit past the hash's actual leading zeros instead.
+        let mut hasher = Sha256::new();
+        hasher.update(token.resource.as_bytes());
+        hasher.update(token.timestamp.to_le_bytes());
+        hasher.update(token.nonce.to_le_bytes());
+        let hash = hasher.finalize();
+        let zeros = u128::from_be_bytes(hash[..16].try_into().unwrap()).leading_zeros();
+        assert!(zeros >= difficulty);
+        assert!(token.verify(resource, zeros, 60));
+        assert!(!token.verify(resource, zeros + 1, 60));
     }
 }

@@ -274,6 +274,7 @@ pub struct NatTraversal {
     local_ips: HashSet<IpAddr>,
     public_listen_addrs: Vec<Multiaddr>,
     direct: bool,
+    onion_ready: bool,
     connections: usize,
     pending_dials: HashSet<ConnectionId>,
     /// Set once a dial attempt has finished (or a maintenance tick ran), so
@@ -312,6 +313,7 @@ impl NatTraversal {
             local_ips: HashSet::new(),
             public_listen_addrs: Vec::new(),
             direct: false,
+            onion_ready: false,
             connections: 0,
             pending_dials: HashSet::new(),
             settled: false,
@@ -325,7 +327,7 @@ impl NatTraversal {
     }
 
     pub fn reachability(&self) -> Reachability {
-        if self.direct {
+        if self.direct || self.onion_ready {
             Reachability::Direct
         } else if !self.reserved.is_empty() {
             Reachability::Relayed
@@ -449,7 +451,11 @@ impl NatTraversal {
                 self.on_dial_error(*peer_id, error, now, &mut out);
             }
             SwarmEvent::NewListenAddr { address, .. } => {
-                if let Some(ip) = ip_of(address).filter(|_| !is_relayed(address)) {
+                if libp2p_community_tor::is_onion_multiaddr(address) {
+                    self.onion_ready = true;
+                    swarm.add_external_address(address.clone());
+                    self.publish(swarm, now, false);
+                } else if let Some(ip) = ip_of(address).filter(|_| !is_relayed(address)) {
                     self.local_ips.insert(ip);
                     if is_public_ip(ip) && !self.public_listen_addrs.contains(address) {
                         self.public_listen_addrs.push(address.clone());
@@ -871,5 +877,33 @@ mod tests {
                 NatNotice::ProxyError("c".into())
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn onion_listen_addr_marks_node_reachable_and_advertisable() {
+        let key = Keypair::generate_ed25519();
+        let cfg = NetworkPrivacyConfig {
+            proxy_mode: ProxyMode::Direct,
+            mdns_enabled: false,
+            ..NetworkPrivacyConfig::default()
+        };
+        let mut swarm = crate::network::create_swarm(key.clone(), cfg.clone())
+            .await
+            .expect("swarm");
+        let mut nat = NatTraversal::new(key, &cfg, &[]);
+        assert_eq!(nat.reachability(), Reachability::Unreachable);
+
+        let onion_addr: Multiaddr =
+            "/dns/vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion/tcp/4001"
+                .parse()
+                .unwrap();
+        let ev: SwarmEvent<AlterChatBehaviourEvent> = SwarmEvent::NewListenAddr {
+            listener_id: ListenerId::next(),
+            address: onion_addr.clone(),
+        };
+        let notices = nat.on_swarm_event(&mut swarm, &ev, Instant::now());
+        assert_eq!(nat.reachability(), Reachability::Direct);
+        assert!(notices.contains(&NatNotice::Reachability(Reachability::Direct)));
+        assert!(NatTraversal::advertised_addrs(&swarm).contains(&onion_addr));
     }
 }

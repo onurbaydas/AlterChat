@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { detectLang, strings, type Lang } from "../i18n";
 
 interface TrustEdge {
@@ -49,6 +50,12 @@ export function TrustGraph({ myPeerId, friends, onClose, lang }: Props) {
       }
     }
     load();
+    const unlisten = listen<string>("onion-ready", (e) => {
+      if (e.payload) setPeerUri(e.payload);
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
   }, []);
 
   function shortId(id: string) {

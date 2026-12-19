@@ -123,6 +123,11 @@ function App() {
   const [friendIdInput, setFriendIdInput] = useState("");
   const [friendNickInput, setFriendNickInput] = useState("");
   const [friendPubkeyInput, setFriendPubkeyInput] = useState("");
+  const [friendConnectCode, setFriendConnectCode] = useState("");
+  const [friendConnectAddrs, setFriendConnectAddrs] = useState<string[]>([]);
+  const [friendConnectError, setFriendConnectError] = useState("");
+  const [myConnectUri, setMyConnectUri] = useState("");
+  const [codeCopied, setCodeCopied] = useState(false);
   const [peerSettings, setPeerSettings] = useState<PeerSettings | null>(null);
   const [roomSettings, setRoomSettings] = useState<RoomSettings | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -321,6 +326,12 @@ function App() {
       const r = e.payload;
       if (r === "direct" || r === "relayed" || r === "unreachable") setReachability(r);
     });
+    const unlistenOnionReady = listen<string>("onion-ready", (e) => {
+      if (e.payload) setMyConnectUri(e.payload);
+    });
+    invoke<string>("get_peer_uri").then((uri) => {
+      if (uri) setMyConnectUri(uri);
+    }).catch(() => {});
     const unlistenNetworkStatus = listen<string>("network-status", (event: { payload: string }) => {
       const s = event.payload as NetworkStatus;
       if (s === "online" || s === "connecting" || s === "offline") {
@@ -451,6 +462,7 @@ function App() {
       unlistenPeerExpired.then(f => f());
       unlistenNetworkStatus.then(f => f());
       unlistenReachability.then(f => f());
+      unlistenOnionReady.then(f => f());
       unlistenPeerConnected.then(f => f());
       unlistenPeerDisconnected.then(f => f());
       unlistenSignal.then(f => f());
@@ -763,14 +775,75 @@ function App() {
     } catch (err) { console.error("Join group error", err); }
   };
 
-  const handleAddFriend = async () => {
-    if (!friendIdInput.trim() || !friendNickInput.trim()) return;
+  const applyConnectCode = async (raw: string) => {
+    setFriendConnectCode(raw);
+    setFriendConnectError("");
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setFriendConnectAddrs([]);
+      return;
+    }
+    if (!trimmed.startsWith("alterchat://connect?")) {
+      setFriendConnectAddrs([]);
+      return;
+    }
     try {
-      const pubkey = friendPubkeyInput.trim() || null;
-      await invoke("add_friend", { peerId: friendIdInput, nickname: friendNickInput, offlinePubkey: pubkey });
-      setFriends(prev => [...prev.filter(f => f.peer_id !== friendIdInput), { peer_id: friendIdInput, nickname: friendNickInput }]);
+      const parsed = await invoke<{ peer_id: string; offline_pubkey?: string | null; addrs: string[] }>(
+        "parse_connect_uri",
+        { uri: trimmed },
+      );
+      setFriendIdInput(parsed.peer_id);
+      if (parsed.offline_pubkey) setFriendPubkeyInput(parsed.offline_pubkey);
+      if (!friendNickInput.trim()) setFriendNickInput(parsed.peer_id.substring(0, 8));
+      setFriendConnectAddrs(parsed.addrs || []);
+    } catch (err) {
+      setFriendConnectAddrs([]);
+      setFriendConnectError(`${t.connectCodeInvalid}: ${String(err)}`);
+    }
+  };
+
+  const handleCopyMyCode = async () => {
+    try {
+      const uri = (await invoke<string>("get_peer_uri")) || myConnectUri;
+      if (!uri) return;
+      setMyConnectUri(uri);
+      await navigator.clipboard.writeText(uri);
+      setCodeCopied(true);
+      setTimeout(() => setCodeCopied(false), 2000);
+    } catch (err) { console.error("Copy connect code error", err); }
+  };
+
+  const handleAddFriend = async () => {
+    let targetPeer = friendIdInput.trim();
+    let targetPubkey: string | null = friendPubkeyInput.trim() || null;
+    let targetAddrs = friendConnectAddrs;
+    if (targetPeer.startsWith("alterchat://connect?")) {
+      try {
+        const parsed = await invoke<{ peer_id: string; offline_pubkey?: string | null; addrs: string[] }>(
+          "parse_connect_uri",
+          { uri: targetPeer },
+        );
+        targetPeer = parsed.peer_id;
+        targetPubkey = parsed.offline_pubkey || targetPubkey;
+        targetAddrs = parsed.addrs || [];
+      } catch (err) {
+        setFriendConnectError(`${t.connectCodeInvalid}: ${String(err)}`);
+        return;
+      }
+    }
+    const targetNick = friendNickInput.trim() || targetPeer.substring(0, 8);
+    if (!targetPeer) return;
+    try {
+      await invoke("add_friend", {
+        peerId: targetPeer,
+        nickname: targetNick,
+        offlinePubkey: targetPubkey,
+        connectAddrs: targetAddrs.length > 0 ? targetAddrs : null,
+      });
+      setFriends(prev => [...prev.filter(f => f.peer_id !== targetPeer), { peer_id: targetPeer, nickname: targetNick }]);
       setShowAddFriend(false);
       setFriendIdInput(""); setFriendNickInput(""); setFriendPubkeyInput("");
+      setFriendConnectCode(""); setFriendConnectAddrs([]); setFriendConnectError("");
     } catch (err) { console.error("Add friend error", err); }
   };
 
@@ -1308,15 +1381,45 @@ function App() {
           <div className="modal-content">
             <h3>{t.addFriendTitle}</h3>
             <div className="modal-form">
+              <label>{t.connectCodeLabel}</label>
+              <input
+                type="text"
+                value={friendConnectCode}
+                onChange={e => applyConnectCode(e.target.value)}
+                placeholder={t.connectCodePh}
+                autoFocus
+              />
+              {friendConnectAddrs.length > 0 && (
+                <div style={{ color: 'var(--accent-green)', fontSize: 11, marginBottom: 6 }}>
+                  {t.connectCodeDetected(friendConnectAddrs.length)}
+                </div>
+              )}
+              {friendConnectError && (
+                <div style={{ color: 'var(--accent-red)', fontSize: 11, marginBottom: 6 }}>
+                  {friendConnectError}
+                </div>
+              )}
               <label>{t.peerIdLabel}</label>
-              <input type="text" value={friendIdInput} onChange={e => setFriendIdInput(e.target.value)} placeholder="12D3KooW..." />
+              <input
+                type="text"
+                value={friendIdInput}
+                onChange={e => {
+                  const v = e.target.value;
+                  if (v.trim().startsWith("alterchat://connect?")) {
+                    applyConnectCode(v);
+                  } else {
+                    setFriendIdInput(v);
+                  }
+                }}
+                placeholder="12D3KooW..."
+              />
               <label>{t.friendNick}</label>
               <input type="text" value={friendNickInput} onChange={e => setFriendNickInput(e.target.value)} placeholder="Cypher..." />
               <label>{t.offlinePubkey}</label>
               <input type="text" value={friendPubkeyInput} onChange={e => setFriendPubkeyInput(e.target.value)} placeholder={t.offlinePubkeyPh} />
             </div>
             <div className="modal-actions">
-              <button className="cyber-btn" onClick={() => setShowAddFriend(false)}>{t.cancel}</button>
+              <button className="cyber-btn" onClick={() => { setShowAddFriend(false); setFriendConnectCode(""); setFriendConnectAddrs([]); setFriendConnectError(""); }}>{t.cancel}</button>
               <button className="cyber-btn primary" onClick={handleAddFriend}>{t.add}</button>
             </div>
           </div>
@@ -1413,7 +1516,16 @@ function App() {
             <div className="nick">{myNick}</div>
             <div className="status" title={peerId}>ID: {peerId.substring(0, 8)}...</div>
             {myOfflinePubkey && <div className="status" title={myOfflinePubkey} style={{color: 'var(--accent-primary)', fontSize: '0.65rem'}}>{t.keyLabel}: {myOfflinePubkey.substring(0, 8)}...</div>}
+            <div className="status" style={{ color: myConnectUri.includes('.onion') ? 'var(--accent-green)' : 'var(--text-muted)', fontSize: '0.65rem' }}>
+              {myConnectUri.includes('.onion') ? t.onionReadyBadge : t.onionPreparingBadge}
+            </div>
           </div>
+          <button
+            className="icon-btn"
+            onClick={handleCopyMyCode}
+            title={codeCopied ? t.codeCopied : t.copyMyCode}
+            style={{ color: codeCopied ? 'var(--accent-green)' : undefined }}
+          >{codeCopied ? '✓' : '📋'}</button>
           <button className="icon-btn" onClick={() => { setSettingsNick(myNick); setShowSettings(true); }} title={t.settings}>⚙️</button>
           <button className="icon-btn" onClick={() => changeLang(lang === 'tr' ? 'en' : 'tr')} title={t.langTitle} style={{fontSize: '0.7rem', fontWeight: 700}}>{lang === 'tr' ? 'EN' : 'TR'}</button>
           <button className="icon-btn" onClick={handlePanicWipe} title={t.panicWipeTitle} style={{color: 'var(--accent-red)'}}>🚨</button>
