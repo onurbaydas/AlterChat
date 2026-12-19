@@ -1,17 +1,12 @@
 # OSV-Scanner configuration mirroring audited exceptions in .cargo/audit.toml.
-# Every entry below is either an upstream arti 0.48 advisory without a
+# Every entry below is either an upstream arti 0.49 advisory without a
 # selectable patched release yet or an unmaintained-status notice pulled in
 # transitively. New/fixable CVEs are NOT ignored.
 
 [[IgnoredVulns]]
-id = "RUSTSEC-2026-0459"
-ignoreUntil = 2027-06-01
-reason = "libsqlite3-sys 0.38 via arti 0.48 (tor-dirmgr requires rusqlite >=0.36,<0.41); AlterChat only opens its own SQLCipher profile DB. Mirrors .cargo/audit.toml."
-
-[[IgnoredVulns]]
 id = "RUSTSEC-2023-0071"
 ignoreUntil = 2027-06-01
-reason = "rsa 0.9 via arti 0.48 (tor-llcrypto); client only verifies Tor directory/relay signatures and never decrypts with a local RSA private key. Mirrors .cargo/audit.toml."
+reason = "rsa 0.9 via arti 0.49 (tor-llcrypto); client only verifies Tor directory/relay signatures and never decrypts with a local RSA private key. Mirrors .cargo/audit.toml."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0387"

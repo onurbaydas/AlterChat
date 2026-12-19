@@ -334,7 +334,7 @@ async fn run_onion_listener(
 
         let allowed = matches!(
             stream_req.request(),
-            IncomingStreamRequest::Begin(begin) if begin.port() == port
+            IncomingStreamRequest::Begin(begin) if begin.port().get() == port
         );
         if !allowed {
             let _ = stream_req

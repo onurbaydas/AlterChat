@@ -1,6 +1,6 @@
 [package]
 name = "alterchat-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Protocol, cryptography, storage and networking core for AlterChat"
 license = "AGPL-3.0-only"
@@ -39,5 +39,5 @@ zeroize = { version = "1.8.2", features = ["derive"] }
 [dev-dependencies]
 # arti links SQLite through rusqlite; the app enables bundled SQLCipher. This
 # lets `cargo test -p alterchat-core` link on its own, without a system SQLite.
-rusqlite = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.42", features = ["bundled-sqlcipher-vendored-openssl"] }
 wat = "1.251.0"

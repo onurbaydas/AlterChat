@@ -7,36 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
+### Added
+
+- **Zero-bootstrap cross-network connectivity:** embedded Arti v3 `.onion`
+  onion services per profile (`<profile_dir>/tor`, `0o700`) and anti-spoofing
+  `alterchat://connect?...` invite URIs pinned to `/p2p/<peer_id>` with
+  one-paste UI flow and live Onion status badge.
+- **Optional UPnP Direct fast-path:** `libp2p::upnp` automatic port mapping
+  in Direct mode only (strictly disabled in Tor, SOCKS5, and I2P modes to
+  prevent LAN/IP leaks).
+- **X3DH One-Time Prekeys (OPK):** full generate/publish/DH4/consume
+  lifecycle with SQLite `used_opk_ids` replay rejection.
+- **Room Invites Management UI:** inspect active invites, copy tokens, and
+  revoke across the network directly from the group header.
+- **UI Safety & Error Indicators:** dismissible error banner (`uiError`),
+  WebRTC media E2EE degraded-mode warning banner, Escape-key modal handling,
+  and `SafetyNumbers` error surfacing.
+- Automated multi-platform nightly builds (`nightly.yml`) producing `.rpm`,
+  `.deb`, `.AppImage`, `.exe`, `.msi`, `universal.dmg`, `alterchat-bootstrap`,
+  and `SHA256SUMS`.
+
 ### Added (supply chain)
 
 - SPDX software bill of materials attached to every release and covered by
   `SHA256SUMS` and the build-provenance attestation.
 - Weekly libFuzzer runs of the network parsers (`fuzz.yml`), line coverage
   report (`coverage.yml`) and dependency review on pull requests.
+- Audited `osv-scanner.toml` aligned with `.cargo/audit.toml`.
 
-### Changed (supply chain)
+### Security & Hardening
+
+- **Cryptography & Storage:** fixed `onion::wrap_onion` padding underflow and
+  enforced `MAX_ONION_ROUTE_LEN = 8` / duplicate-hop rejection; hardened
+  64 MiB / 4-iter Argon2id (`KdfProfile::Hardened`) for encrypted vault
+  exports with full `settings` + `friends` + `groups` restore and version
+  validation; versioned `DmSession` (`ACDS` v1) persistence; zeroized
+  `db_key` on `ResolvedProfile::drop` and app exit; `0o700`/`0o600` atomic
+  writes in `profile.rs`; SQLCipher `foreign_keys`/`secure_delete`/`busy_timeout`
+  pragmas; opt-in disabled legacy plaintext DMs (`allow_legacy_plaintext_dm`).
+- **Network & DoS:** `libp2p-connection-limits` on client and bootstrap
+  swarms; explicit `request_response` timeout (`30s`) and stream cap (`64`);
+  bounded decoding (`decode_bounded`) on `sealed_receive`, `OnionForward`,
+  `RevocationAnnouncement`, `RatchetEnvelope`, and `file_xfer` chunks;
+  `OnionForward` self-loop prevention; `PowBanList` / `rate_buckets` /
+  `known_peers` memory & DB caps; `StoreInserts::FilterBoth` bounded record
+  filtering on `alterchat-bootstrap`; `MAX_ROOM_MESSAGES` enforcement and
+  periodic CRDT TTL pruning.
+- **Governance & Inputs:** atomic `BEGIN IMMEDIATE` `accept_invite`
+  transaction enforcing `subject_peer_id`, `max_uses`, and global revocation;
+  `Permission::ManageRoles` enforcement in `save_role`; display/channel name
+  control-char sanitization; `is_safe_transfer_id` validation; amnesic dir
+  cleanup on normal app exit.
+- **Dependencies:** patched **CVE-2026-119375 (`RUSTSEC-2026-0459`)** by
+  upgrading `arti` to `0.49.0` and `rusqlite` to `0.42` (`libsqlite3-sys 0.40`,
+  `sqlcipher-src 4.20.0` / SQLite `3.54.1`); upgraded yanked
+  `pin-project-lite` `0.2.18 -> 0.2.19`; fixed `hickory-proto`/`-resolver`
+  DNS advisories, `RUSTSEC-2026-0534`, and `RUSTSEC-2025-0009`. Remaining
+  upstream `arti 0.49` / Tauri 2 advisories documented in `.cargo/audit.toml`:
+  `RUSTSEC-2023-0071`, `RUSTSEC-2026-0387`, `RUSTSEC-2024-0429`.
+
+### Changed (supply chain & dependencies)
 
 - All GitHub Actions pinned to commit SHAs and Docker base images pinned to
   digests (Dependabot keeps them current); workflow tokens are read-only by
   default.
-
-### Changed (dependencies)
-
-- libp2p 0.56 -> 0.57.1 (gossipsub 0.50, kad 0.49, identity 0.3,
-  hickory-dns 0.26) in the core and the bootstrap node (issue #34).
-- arti-client / tor-rtcompat 0.24 -> 0.48 in the vendored Tor transport; the
-  transport installs the aws-lc-rs rustls provider if none is set. rusqlite
-  0.32 -> 0.40 (SQLCipher bundled), the newest version arti allows
-  (issue #35).
-- ed25519-dalek / x25519-dalek 2 -> 3 (curve25519-dalek 5, rand_core 0.10)
-  (issue #36).
-
-### Security (dependencies)
-
-- Fixed by the upgrades above: hickory-proto/-resolver DNS advisories,
-  RUSTSEC-2026-0534 (gossipsub PRUNE backoff), RUSTSEC-2025-0009 (ring 0.16).
-  Still ignored with reasons in `.cargo/audit.toml`: RUSTSEC-2026-0459,
-  RUSTSEC-2023-0071, RUSTSEC-2026-0387.
+- `libp2p` `0.56 -> 0.57.1` (issue #34), `arti-client` / `tor-*`
+  `0.24 -> 0.49.0`, `rusqlite` `0.32 -> 0.42` (issue #35),
+  `ed25519-dalek` / `x25519-dalek` `2 -> 3` (issue #36).
 
 ## [0.1.0] - 2026-11-25
 
