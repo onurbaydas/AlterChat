@@ -82,17 +82,49 @@ fn find_profile(root: &Path, password: &str) -> Result<Option<ResolvedProfile>, 
     Ok(None)
 }
 
+fn set_private_dir_perms(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Missing parent directory".to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("secret");
+    let tmp = parent.join(format!(".{name}.tmp-{}", hex::encode(random_bytes::<6>()?)));
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
 fn create_profile(root: &Path, password: &str) -> Result<ResolvedProfile, String> {
     let id = hex::encode(random_bytes::<16>()?);
     let dir = root.join(id);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create profile dir: {e}"))?;
+    set_private_dir_perms(&dir);
 
     let keypair = Keypair::generate_ed25519();
     let mut encoded = keypair.to_protobuf_encoding().map_err(|e| e.to_string())?;
     let blob = encrypt_file_data(password, &encoded);
     encoded.zeroize();
-    std::fs::write(dir.join(KEYPAIR_FILE), blob).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(DB_SALT_FILE), random_bytes::<16>()?).map_err(|e| e.to_string())?;
+    write_private_atomic(&dir.join(KEYPAIR_FILE), &blob)?;
+    write_private_atomic(&dir.join(DB_SALT_FILE), &random_bytes::<16>()?)?;
     profile_from_dir(&dir, password, keypair)
 }
 
@@ -104,6 +136,7 @@ fn create_amnesic() -> Result<ResolvedProfile, String> {
         hex::encode(random_bytes::<8>()?)
     ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    set_private_dir_perms(&dir);
     let mut raw = random_bytes::<32>()?;
     let db_key = format!("x'{}'", hex::encode(raw));
     raw.zeroize();
@@ -149,6 +182,7 @@ pub fn resolve(
         return Err("Password must be at least 8 characters".to_string());
     }
     std::fs::create_dir_all(root).map_err(|e| format!("Cannot create data dir: {e}"))?;
+    set_private_dir_perms(root);
     match find_profile(root, password)? {
         Some(p) => Ok(p),
         None if create => create_profile(root, password),

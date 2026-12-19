@@ -223,7 +223,8 @@ pub fn sealed_receive(
     msg: &SealedMessage,
 ) -> Result<([u8; 32], String, Vec<u8>), &'static str> {
     let inner_bytes = decrypt_for_me(my_secret, &msg.outer)?;
-    let inner: SealedInner = bincode::deserialize(&inner_bytes).map_err(|_| "Deserialize error")?;
+    let inner: SealedInner = crate::dm::decode_bounded(&inner_bytes, crate::onion::MAX_ONION_BYTES)
+        .ok_or("Deserialize error")?;
     Ok((
         inner.sender_pubkey,
         inner.sender_peer_id.clone(),

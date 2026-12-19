@@ -349,7 +349,9 @@ impl<K: Eq + std::hash::Hash> FileTransfers<K> {
             return Vec::new();
         };
         if t.state.is_complete() {
-            let t = self.incoming.remove(transfer_id).expect("present");
+            let Some(t) = self.incoming.remove(transfer_id) else {
+                return Vec::new();
+            };
             return vec![Notice::Finalize(Box::new(FinalizeJob {
                 transfer_id: transfer_id.to_string(),
                 peer: t.peer,
@@ -659,8 +661,8 @@ pub fn finalize(job: &FinalizeJob, dest_dir: &Path) -> Result<PathBuf, String> {
                             return Err(std::io::Error::other("chunk file too large"));
                         }
                         let bytes = std::fs::read(&path)?;
-                        bincode::deserialize::<EncryptedChunk>(&bytes)
-                            .map_err(|e| std::io::Error::other(e.to_string()))
+                        alterchat_core::dm::decode_bounded::<EncryptedChunk>(&bytes, max_len)
+                            .ok_or_else(|| std::io::Error::other("corrupted chunk file"))
                     },
                     &mut out,
                 )

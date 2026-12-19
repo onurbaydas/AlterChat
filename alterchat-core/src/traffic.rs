@@ -69,6 +69,9 @@ pub fn time_blind_delay_ms() -> u64 {
     r % TIME_BLIND_WINDOW_MS
 }
 
+/// Maximum distinct peer entries tracked by [`PowBanList`] to cap memory under Sybil churn.
+pub const MAX_POW_TRACKED: usize = 10_000;
+
 /// PoW başarısızlık sayacı (peer_id → başarısız deneme sayısı).
 /// Belirli eşiği aşan peer'lar ağ katmanında yasaklanır.
 #[derive(Default, Debug)]
@@ -83,8 +86,14 @@ impl PowBanList {
 
     /// Başarısız PoW dener; eşik aşılınca true döner (ban et)
     pub fn record_failure(&mut self, peer_id: &str, threshold: u32) -> bool {
+        if self.failures.len() >= MAX_POW_TRACKED && !self.failures.contains_key(peer_id) {
+            self.failures.retain(|_, count| *count >= threshold);
+            if self.failures.len() >= MAX_POW_TRACKED {
+                self.failures.clear();
+            }
+        }
         let count = self.failures.entry(peer_id.to_string()).or_insert(0);
-        *count += 1;
+        *count = count.saturating_add(1);
         *count >= threshold
     }
 

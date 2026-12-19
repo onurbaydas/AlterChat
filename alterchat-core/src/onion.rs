@@ -15,14 +15,30 @@ pub struct OnionLayer {
     pub padding: Vec<u8>,
 }
 
+/// Maximum hops permitted in an onion route.
+pub const MAX_ONION_ROUTE_LEN: usize = 8;
+
 pub fn wrap_onion(
     route: &[(String, [u8; 32])],
     payload: Vec<u8>,
 ) -> Result<OnionPacket, &'static str> {
+    if route.is_empty() {
+        return Err("empty onion route");
+    }
+    if route.len() > MAX_ONION_ROUTE_LEN {
+        return Err("onion route too long");
+    }
+    let mut seen_hops = std::collections::HashSet::with_capacity(route.len());
+    for (peer_id, _) in route {
+        if !seen_hops.insert(peer_id.as_str()) {
+            return Err("duplicate hop in onion route");
+        }
+    }
+
     let mut next_packet: Option<OnionPacket> = None;
     let mut next_payload = Some(payload);
 
-    for (hop_index, (peer_id, pubkey)) in route.iter().enumerate().rev() {
+    for (hop_index, (_peer_id, pubkey)) in route.iter().enumerate().rev() {
         let mut layer = OnionLayer {
             next_hop: route
                 .get(hop_index + 1)
@@ -33,7 +49,7 @@ pub fn wrap_onion(
         };
         let initial_bytes = bincode::serialize(&layer).map_err(|_| "onion serialize failed")?;
         let target_size = 16 * 1024; // 16 KB Sphinx fixed packet size
-        if initial_bytes.len() < target_size {
+        if initial_bytes.len() + 8 < target_size {
             // bincode uses 8 bytes for Vec length
             layer.padding = vec![0u8; target_size - initial_bytes.len() - 8];
         }
@@ -42,7 +58,6 @@ pub fn wrap_onion(
             layer: encrypt_for_peer(pubkey, &bytes)?,
             route_len: route.len() as u8,
         });
-        let _ = peer_id;
     }
 
     next_packet.ok_or("empty onion route")
@@ -142,5 +157,29 @@ mod tests {
         let route = vec![("peer".to_string(), pubkey)];
         let packet = wrap_onion(&route, b"secret".to_vec()).unwrap();
         assert!(peel_onion(&wrong_secret, &packet).is_err());
+    }
+
+    #[test]
+    fn padding_boundary_near_16k_does_not_underflow() {
+        let secret = generate_static_secret();
+        let pubkey = get_public_key(&secret);
+        let route = vec![("peer".to_string(), pubkey)];
+        for size in 16300..=16400 {
+            let payload = vec![0x42u8; size];
+            let packet = wrap_onion(&route, payload.clone()).expect("wrap near 16KiB boundary");
+            let layer = peel_onion(&secret, &packet).expect("peel near 16KiB boundary");
+            assert_eq!(layer.payload.unwrap(), payload);
+        }
+    }
+
+    #[test]
+    fn duplicate_and_oversized_routes_rejected() {
+        let s1 = generate_static_secret();
+        let pk = get_public_key(&s1);
+        assert!(wrap_onion(&[("a".into(), pk), ("a".into(), pk)], b"hi".to_vec()).is_err());
+        let too_many: Vec<(String, [u8; 32])> = (0..=MAX_ONION_ROUTE_LEN)
+            .map(|i| (format!("p{i}"), pk))
+            .collect();
+        assert!(wrap_onion(&too_many, b"hi".to_vec()).is_err());
     }
 }

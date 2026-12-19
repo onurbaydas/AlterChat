@@ -158,7 +158,7 @@ jobs:
           # resolves for the in-app updater.
           releaseDraft: false
           prerelease: false
-          includeUpdaterJson: true
+          uploadUpdaterJson: true
 
   bootstrap:
     name: Bootstrap node (linux x86_64)
