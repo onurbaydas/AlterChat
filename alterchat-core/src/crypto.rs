@@ -1,6 +1,6 @@
 use aes_gcm::{
     Aes256Gcm, Key, Nonce,
-    aead::{Aead, AeadCore, KeyInit, OsRng, rand_core::RngCore},
+    aead::{Aead, AeadCore, KeyInit},
 };
 use serde::{Deserialize, Serialize};
 use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey, StaticSecret};
@@ -28,11 +28,11 @@ pub fn encrypt_for_peer(
     let shared_secret = ephemeral_secret.diffie_hellman(&recipient_pubkey);
 
     // Use shared secret as AES-256-GCM key
-    let key = Key::<Aes256Gcm>::from_slice(shared_secret.as_bytes());
+    let key = crate::crypto::aes_key(shared_secret.as_bytes());
     let cipher = Aes256Gcm::new(key);
 
     // Generate random 96-bit nonce
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng); // 96-bits; unique per message
+    let nonce = crate::crypto::new_nonce(); // 96-bits; unique per message
 
     let ciphertext = cipher
         .encrypt(&nonce, plaintext)
@@ -57,10 +57,10 @@ pub fn decrypt_for_me(
     let shared_secret = my_secret.diffie_hellman(&sender_ephemeral_pubkey);
 
     // Use shared secret as AES-256-GCM key
-    let key = Key::<Aes256Gcm>::from_slice(shared_secret.as_bytes());
+    let key = crate::crypto::aes_key(shared_secret.as_bytes());
     let cipher = Aes256Gcm::new(key);
 
-    let nonce = Nonce::from_slice(&payload.nonce);
+    let nonce = crate::crypto::aes_nonce(&payload.nonce);
 
     let plaintext = cipher
         .decrypt(nonce, payload.ciphertext.as_ref())
@@ -68,9 +68,45 @@ pub fn decrypt_for_me(
     Ok(plaintext)
 }
 
+/// `bytes` as an AES-256 key, borrowed without a copy. The length is fixed by
+/// the caller's types; a wrong length is a bug and panics, as `from_slice` did.
+pub fn aes_key(bytes: &[u8]) -> &Key<Aes256Gcm> {
+    bytes.try_into().expect("AES-256 key must be 32 bytes")
+}
+
+/// `bytes` as an AES-GCM nonce, borrowed without a copy (see [`aes_key`]).
+pub fn aes_nonce(bytes: &[u8]) -> &Nonce<<Aes256Gcm as AeadCore>::NonceSize> {
+    bytes.try_into().expect("AES-GCM nonce must be 12 bytes")
+}
+
+/// Fills `buf` from the operating system's random source (getrandom), as
+/// `aead::OsRng` did before aes-gcm 0.11. Panics if the OS source fails, like
+/// `OsRng` did: encrypting with predictable bytes is worse than stopping.
+pub fn os_random(buf: &mut [u8]) {
+    use rand::TryRng;
+    rand::rngs::SysRng
+        .try_fill_bytes(buf)
+        .expect("operating system random source failed");
+}
+
+/// A random `u32` from the operating system's random source.
+pub fn os_random_u32() -> u32 {
+    let mut b = [0u8; 4];
+    os_random(&mut b);
+    u32::from_le_bytes(b)
+}
+
+/// A fresh random 96-bit AES-GCM nonce from the operating system's random source.
+/// It must never be reused with the same key.
+pub fn new_nonce() -> Nonce<<Aes256Gcm as AeadCore>::NonceSize> {
+    let mut n = Nonce::<<Aes256Gcm as AeadCore>::NonceSize>::default();
+    os_random(&mut n);
+    n
+}
+
 pub fn generate_static_secret() -> [u8; 32] {
     let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    crate::crypto::os_random(&mut bytes);
     bytes
 }
 
@@ -285,8 +321,8 @@ pub fn ratchet_encrypt(
     plaintext: &[u8],
 ) -> Result<RatchetEnvelope, &'static str> {
     let message_key = derive_key(&state.send_chain_key, &state.send_count.to_be_bytes());
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&message_key));
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let cipher = Aes256Gcm::new(crate::crypto::aes_key(&message_key));
+    let nonce = crate::crypto::new_nonce();
     let ciphertext = cipher
         .encrypt(&nonce, plaintext)
         .map_err(|_| "Ratchet encryption failed")?;
@@ -322,8 +358,8 @@ pub fn ratchet_decrypt(
         count += 1;
     }
     let message_key = derive_key(&chain_key, &envelope.counter.to_be_bytes());
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&message_key));
-    let nonce = Nonce::from_slice(&envelope.nonce);
+    let cipher = Aes256Gcm::new(crate::crypto::aes_key(&message_key));
+    let nonce = crate::crypto::aes_nonce(&envelope.nonce);
     let plaintext = cipher
         .decrypt(nonce, envelope.ciphertext.as_ref())
         .map_err(|_| "Ratchet decryption failed")?;

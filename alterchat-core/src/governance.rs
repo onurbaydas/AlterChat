@@ -119,9 +119,8 @@ pub fn now_ms() -> i64 {
 }
 
 pub fn random_nonce() -> [u8; 16] {
-    use aes_gcm::aead::{OsRng, rand_core::RngCore};
     let mut nonce = [0u8; 16];
-    OsRng.fill_bytes(&mut nonce);
+    crate::crypto::os_random(&mut nonce);
     nonce
 }
 

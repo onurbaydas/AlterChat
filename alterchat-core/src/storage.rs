@@ -1,6 +1,6 @@
 use aes_gcm::{
-    Aes256Gcm, Key, Nonce,
-    aead::{Aead, AeadCore, KeyInit, OsRng},
+    Aes256Gcm,
+    aead::{Aead, KeyInit},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -40,9 +40,8 @@ pub fn content_hash(data: &[u8]) -> String {
 }
 
 pub fn generate_file_key() -> [u8; 32] {
-    use aes_gcm::aead::rand_core::RngCore;
     let mut key = [0u8; 32];
-    OsRng.fill_bytes(&mut key);
+    crate::crypto::os_random(&mut key);
     key
 }
 
@@ -55,8 +54,8 @@ pub fn encrypt_chunk(
     key: &[u8; 32],
     plaintext: &[u8],
 ) -> Result<EncryptedChunk, &'static str> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let cipher = Aes256Gcm::new(crate::crypto::aes_key(key));
+    let nonce = crate::crypto::new_nonce();
     let ciphertext = cipher
         .encrypt(&nonce, plaintext)
         .map_err(|_| "chunk encryption failed")?;
@@ -69,8 +68,8 @@ pub fn encrypt_chunk(
 }
 
 pub fn decrypt_chunk(key: &[u8; 32], chunk: &EncryptedChunk) -> Result<Vec<u8>, &'static str> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
-    let nonce = Nonce::from_slice(&chunk.nonce);
+    let cipher = Aes256Gcm::new(crate::crypto::aes_key(key));
+    let nonce = crate::crypto::aes_nonce(&chunk.nonce);
     let plaintext = cipher
         .decrypt(nonce, chunk.ciphertext.as_ref())
         .map_err(|_| "chunk decryption failed")?;

@@ -1,6 +1,3 @@
-use aes_gcm::aead::OsRng;
-use aes_gcm::aead::rand_core::RngCore;
-
 /// Sabit blok boyutu — tüm mesajlar buna pad edilir (trafik analizi engeli)
 const BLOCK_SIZE: usize = 512;
 
@@ -37,17 +34,17 @@ pub fn unpad_message(data: &[u8]) -> Option<Vec<u8>> {
 /// the same size. Chaff fails to decrypt and is dropped by receivers.
 pub fn generate_chaff_payload() -> Vec<u8> {
     // Most real chat messages fit in one block; occasionally use two.
-    let blocks = if OsRng.next_u32().is_multiple_of(8) {
+    let blocks = if crate::crypto::os_random_u32().is_multiple_of(8) {
         2
     } else {
         1
     };
     let body_len = BLOCK_SIZE * blocks;
-    let fake_inner_len = OsRng.next_u32() % (body_len as u32);
+    let fake_inner_len = crate::crypto::os_random_u32() % (body_len as u32);
     let mut payload = Vec::with_capacity(4 + body_len);
     payload.extend_from_slice(&fake_inner_len.to_be_bytes());
     let mut rest = vec![0u8; body_len];
-    OsRng.fill_bytes(&mut rest);
+    crate::crypto::os_random(&mut rest);
     payload.extend_from_slice(&rest);
     payload
 }
@@ -55,7 +52,7 @@ pub fn generate_chaff_payload() -> Vec<u8> {
 /// Rastgele 0-2000ms arasında bir gecikme döndürür
 pub fn random_send_delay_ms() -> u64 {
     let mut buf = [0u8; 1];
-    OsRng.fill_bytes(&mut buf);
+    crate::crypto::os_random(&mut buf);
     // 0-1999ms
     buf[0] as u64 * 8 // max ~2040ms, yeterince rastgele
 }
@@ -67,7 +64,7 @@ pub const TIME_BLIND_WINDOW_MS: u64 = 5_000;
 /// Zaman-kör gecikme: 0..TIME_BLIND_WINDOW_MS arasında rastgele
 pub fn time_blind_delay_ms() -> u64 {
     let mut buf = [0u8; 2];
-    OsRng.fill_bytes(&mut buf);
+    crate::crypto::os_random(&mut buf);
     let r = u16::from_be_bytes([buf[0], buf[1]]) as u64;
     r % TIME_BLIND_WINDOW_MS
 }

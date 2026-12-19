@@ -1,6 +1,6 @@
 use aes_gcm::{
-    Aes256Gcm, Key, Nonce,
-    aead::{Aead, KeyInit, OsRng, rand_core::RngCore},
+    Aes256Gcm,
+    aead::{Aead, KeyInit},
 };
 use argon2::Argon2;
 use zeroize::Zeroize;
@@ -19,14 +19,14 @@ pub fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], &'static str>
 
 pub fn encrypt_file_data(password: &str, plaintext: &[u8]) -> Vec<u8> {
     let mut salt = [0u8; 16];
-    OsRng.fill_bytes(&mut salt);
+    crate::crypto::os_random(&mut salt);
 
     let key = derive_key(password, &salt).expect("16-byte random salt is valid for Argon2");
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+    let cipher = Aes256Gcm::new(crate::crypto::aes_key(&key));
 
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    crate::crypto::os_random(&mut nonce_bytes);
+    let nonce = crate::crypto::aes_nonce(&nonce_bytes);
 
     let ciphertext = cipher
         .encrypt(nonce, plaintext)
@@ -52,8 +52,8 @@ pub fn decrypt_file_data(password: &str, data: &[u8]) -> Result<Vec<u8>, &'stati
     let ciphertext = &data[28..];
 
     let key = derive_key(password, salt)?;
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
-    let nonce = Nonce::from_slice(nonce_bytes);
+    let cipher = Aes256Gcm::new(crate::crypto::aes_key(&key));
+    let nonce = crate::crypto::aes_nonce(nonce_bytes);
 
     let res = cipher
         .decrypt(nonce, ciphertext)
