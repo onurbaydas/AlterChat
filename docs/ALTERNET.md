@@ -63,6 +63,10 @@ that conversation's message box, with newlines replaced by spaces because the
 message box has one line. The user sends it or deletes it. There is no
 parameter that selects the conversation or sends the message.
 
+Put an `alter://` link on a line of its own. Punctuation at its end then counts
+as part of the address and is percent-encoded. Inside a sentence, AlterChat
+treats punctuation after a link as the end of the sentence.
+
 ## `alterchat://connect?...`
 
 The invite format that AlterChat already uses:

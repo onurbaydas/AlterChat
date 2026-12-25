@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Site links shared from AlterNet keep punctuation at the end of the address,
+  such as `/wow!`.
 - The labels and inputs of the add-contact form are stacked instead of
   running into each other.
 

@@ -26,6 +26,12 @@ pub const MAX_SHARE_TEXT_CHARS: usize = 2000;
 /// Hard cap on a share URI: every character may take four percent-encoded bytes.
 pub const MAX_SHARE_URI_BYTES: usize = MAX_SHARE_TEXT_CHARS * 4 * 3 + 256;
 
+/// Characters the message view drops from the end of a link. Keep in sync with
+/// `trimPunctuation` in `alterchat-ui/src/components/MessageText.tsx`.
+const TRAILING_PUNCTUATION: &[char] = &[
+    '.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '…', '»', '”', '’',
+];
+
 const HOST_CHARS: usize = 56;
 const HOST_BYTES: usize = 35;
 const ADDRESS_VERSION: u8 = 1;
@@ -99,7 +105,8 @@ pub fn format_share_uri(text: &str) -> Result<String, String> {
 /// Parse and validate `alterchat://share?text=...` and return the text.
 ///
 /// A raw `+` is read as a space, so form-style encoders work too; a literal
-/// plus sign is `%2B`. Unknown parameters are ignored.
+/// plus sign is `%2B`. Unknown parameters are ignored. Punctuation at the end of
+/// a line that is an AlterNet link is percent-encoded, see [`seal_link_end`].
 pub fn parse_share_uri(input: &str) -> Result<String, String> {
     if input.len() > MAX_SHARE_URI_BYTES {
         return Err(format!(
@@ -119,7 +126,25 @@ pub fn parse_share_uri(input: &str) -> Result<String, String> {
     }
     let text = text.ok_or_else(|| "Share URI is missing 'text'".to_string())?;
     validate_share_text(&text)?;
-    Ok(text)
+    let lines: Vec<String> = text.split('\n').map(seal_link_end).collect();
+    Ok(lines.join("\n"))
+}
+
+/// Message rendering treats punctuation after a link as part of the sentence.
+/// On a line that holds nothing but a link it belongs to the path, so encode it
+/// before the text is joined with other text.
+fn seal_link_end(line: &str) -> String {
+    use std::fmt::Write;
+    if parse_alternet_link(line).is_err() {
+        return line.to_string();
+    }
+    let kept = line.trim_end_matches(TRAILING_PUNCTUATION);
+    let mut out = kept.to_string();
+    for byte in line[kept.len()..].bytes() {
+        // Not `percent_encode`: that leaves a full stop as it is.
+        let _ = write!(out, "%{byte:02X}");
+    }
+    out
 }
 
 /// Validate a URL delivered by the operating system. Only `connect` and
@@ -426,6 +451,39 @@ mod tests {
             "alterchat://share//?text=a".to_string(),
         ] {
             assert!(parse_share_uri(&uri).is_err(), "{uri:.80}");
+        }
+    }
+
+    #[test]
+    fn shared_links_keep_punctuation_at_the_end() {
+        for (path, sealed) in [
+            ("/wow!", "/wow%21"),
+            ("/x'", "/x%27"),
+            ("/v1.", "/v1%2E"),
+            ("/a...", "/a%2E%2E%2E"),
+            ("/foo_(bar)", "/foo_(bar%29"),
+            ("/so…", "/so%E2%80%A6"),
+            ("/a.b/", "/a.b/"),
+            ("", ""),
+        ] {
+            let link = format!("alter://{HOST}{path}");
+            let uri = format_share_uri(&format!("Hello!\n{link}")).unwrap();
+            let text = parse_share_uri(&uri).unwrap();
+            assert_eq!(text, format!("Hello!\nalter://{HOST}{sealed}"));
+            // Still the same page.
+            let shared = text.lines().last().unwrap();
+            assert_eq!(
+                parse_alternet_link(shared).unwrap(),
+                parse_alternet_link(&link).unwrap()
+            );
+        }
+        // Inside a sentence, or without a valid address, nothing changes.
+        for text in [
+            format!("See alter://{HOST}/wow!"),
+            "alter://alice/wow!".to_string(),
+        ] {
+            let uri = format_share_uri(&text).unwrap();
+            assert_eq!(parse_share_uri(&uri).unwrap(), text);
         }
     }
 
