@@ -48,6 +48,7 @@ surface are still evolving.
 - [Running the Desktop App](#running-the-desktop-app)
 - [Running a Bootstrap Node](#running-a-bootstrap-node)
 - [Operational Concepts](#operational-concepts)
+- [AlterNet Integration](#alternet-integration)
 - [Development Workflow](#development-workflow)
 - [Documentation Map](#documentation-map)
 - [Project Status](#project-status)
@@ -549,6 +550,28 @@ then exits the process. On modern SSDs, journals, snapshots, cloud sync, and OS
 caches can still retain data. Treat panic wipe as best-effort local hygiene, not
 forensic erasure.
 
+## AlterNet Integration
+
+[AlterNet](https://github.com/onurbaydas/AlterNet) is the sister project: a
+peer-to-peer site browser and publisher. The two applications are separate and
+only exchange links through the operating system.
+
+- An `alter://` site link in a room or direct message is shown as a card with
+  **Open in AlterNet** and **Copy**. AlterChat checks the address locally and
+  does not fetch anything. Links from people who are not friends need a second
+  confirmation.
+- `alterchat://share?text=...` lets AlterNet offer a site link to AlterChat. You
+  pick the room or friend, the text is placed in the message box, and you
+  decide whether to send it.
+- `alterchat://connect?...` opens the add-contact form with the invite filled
+  in. The contact is added only when you click **Add**.
+
+AlterChat runs as a single instance per user session, so a link opened from
+another application reaches the window that is already open.
+
+The URL formats and their privacy properties are described in
+[docs/ALTERNET.md](docs/ALTERNET.md).
+
 ## Development Workflow
 
 Common checks:
@@ -587,6 +610,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full process.
   risks.
 - [SECURITY.md](SECURITY.md): private vulnerability reporting policy.
 - [RELEASING.md](RELEASING.md): building and publishing releases, updater keys.
+- [docs/ALTERNET.md](docs/ALTERNET.md): link formats shared with AlterNet.
 - [CONTRIBUTING.md](CONTRIBUTING.md): development and review workflow.
 - [SUPPORT.md](SUPPORT.md): where to ask questions and report problems.
 - [alterchat-ui/README.md](alterchat-ui/README.md): desktop frontend details.

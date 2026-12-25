@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **AlterNet links:** valid `alter://` site links in rooms and direct messages
+  are shown as cards with "Open in AlterNet" and "Copy". Addresses are checked
+  locally, nothing is fetched, and links from people who are not friends need
+  a second confirmation.
+- **`alterchat://` links from other applications:** `connect` opens the
+  add-contact form prefilled, `share` places text in the composer of a
+  conversation the user picks. Neither connects or sends by itself. A link that
+  arrives while the profile is locked is handled after unlock.
+- [docs/ALTERNET.md](docs/ALTERNET.md) describes the URL formats.
+
+### Changed
+
+- AlterChat now runs as a single instance per user session; a second launch
+  focuses the running window.
+
+### Fixed
+
+- The labels and inputs of the add-contact form are stacked instead of
+  running into each other.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

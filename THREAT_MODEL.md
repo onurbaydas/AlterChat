@@ -403,6 +403,35 @@ Hardening needed:
 - strict allowlist for Tauri commands and capabilities
 - tests for untrusted message rendering
 
+### Incoming Links
+
+Threat:
+
+A web page, document, or other application opens an `alterchat://` URL, or a
+peer sends an `alter://` link, to trigger an action, prefill hostile data, or
+make the user visit a tracking site.
+
+Mitigations:
+
+- URLs are parsed and validated in Rust with length limits; unknown actions are
+  dropped, and only the latest valid link is kept while the profile is locked
+- links never send a message, add a contact, or dial a peer; each needs a click
+  on a dialog that shows the content, and an open dialog is not overwritten
+- `alter://` links are shown only when the self-certifying address is valid,
+  are never fetched or previewed, and need a second confirmation when the
+  sender is not a friend
+- the backend validates a link again and opens only its normalised form; the
+  webview itself may open only `http(s)`, `mailto` and `tel` URLs
+
+Residual risk:
+
+- any application can register `alter://` or `alterchat://` on the device
+- opening a site connects AlterNet to its network and can reveal to the
+  publisher that the link was opened
+- the address checksum detects typing mistakes, not a malicious publisher
+
+See [docs/ALTERNET.md](docs/ALTERNET.md).
+
 ### Supply Chain Compromise
 
 Threat:
@@ -440,6 +469,7 @@ Hardening needed:
 - file metadata from peers
 - plugin manifests and events
 - WebRTC signaling payloads
+- `alterchat://` URLs from the operating system and `alter://` links in messages
 - bootstrap-node responses
 - UI text received from other users
 
