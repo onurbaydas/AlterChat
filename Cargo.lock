@@ -98,7 +98,7 @@ dependencies = [
  "ml-kem",
  "pbkdf2",
  "rand 0.10.5",
- "rusqlite",
+ "rusqlite 0.43.0",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -123,7 +123,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "ml-kem",
- "rusqlite",
+ "rusqlite 0.43.0",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -6320,6 +6320,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusqlite"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba"
+dependencies = [
+ "bitflags",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "hashlink",
+ "libsqlite3-sys",
+ "smallvec",
+ "sqlite-wasm-rs",
+]
+
+[[package]]
 name = "rust-ini"
 version = "0.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8513,7 +8528,7 @@ dependencies = [
  "paste",
  "postage",
  "rand 0.10.5",
- "rusqlite",
+ "rusqlite 0.42.0",
  "safelog",
  "saturating-time",
  "scopeguard",
