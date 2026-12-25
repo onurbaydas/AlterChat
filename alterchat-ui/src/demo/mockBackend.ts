@@ -11,6 +11,7 @@ import { emit } from "@tauri-apps/api/event";
 import pkg from "../../package.json";
 import type {
   ChatMessage, PrivateMessage, Friend, SavedGroup, FullConfig, PeerSettings, RoomSettings,
+  AlterNetLink, IncomingLink,
 } from "../types";
 import { detectLang, strings } from "../i18n";
 
@@ -105,12 +106,17 @@ const trustEdges: { from_peer_id: string; to_peer_id: string; score: number; rea
   { from_peer_id: PEERS[2].id, to_peer_id: PEERS[3].id, score: -10, reason: "peynir çaldı" },
 ];
 
+// Checksum-valid address of the RFC 8032 test-1 public key; no site exists there.
+const DEMO_SITE = "alter://ahlvvgabqkyqvn6vjp7nhslea45a5yls6pnkmizfv4bbu2hxa5irvzej/rehber/tunel-haritasi";
+
 const now = Date.now();
 const roomLog: ChatMessage[] = [
   { peer_id: PEERS[0].id, sender: PEERS[0].nick, text: "Sığınağa hoş geldin. Burada her şey uçtan uca şifreli.", timestamp: now - 1000 * 60 * 42, verified: true },
   { peer_id: PEERS[2].id, sender: PEERS[2].nick, text: "Yukarıda kimse var mı? Benim relay üzerinden geliyorum.", timestamp: now - 1000 * 60 * 30, verified: true },
   { peer_id: PEERS[1].id, sender: PEERS[1].nick, text: "Buradayım. Bootstrap düğümü sağlam, DHT yayılıyor.", timestamp: now - 1000 * 60 * 29, verified: true },
   { peer_id: PEERS[3].id, sender: PEERS[3].nick, text: "Kapak yine paslanmış, hole punching ancak ikinci denemede tuttu.", timestamp: now - 1000 * 60 * 12, verified: true },
+  { peer_id: PEERS[0].id, sender: PEERS[0].nick, text: `Tünel haritasını AlterNet'e koydum: ${DEMO_SITE} Eksik varsa yazın.`, timestamp: now - 1000 * 60 * 8, verified: true },
+  { peer_id: PEERS[2].id, sender: PEERS[2].nick, text: `Bende de aynı harita var: ${DEMO_SITE}`, timestamp: now - 1000 * 60 * 6, verified: true },
 ];
 const dmLog: Record<string, PrivateMessage[]> = {
   [PEERS[0].id]: [
@@ -189,6 +195,29 @@ function snake(k: string) { return k.replace(/[A-Z]/g, c => "_" + c.toLowerCase(
 
 let transferSeq = 0;
 
+/** Shape check only: the real backend also verifies checksum and public key. */
+function parseAlterNetLink(uri: string): AlterNetLink {
+  const m = /^alter:\/\/([a-z2-7]{56})(\/[^\s?#\\]*)?$/.exec(uri);
+  if (!m) throw "Invalid AlterNet link";
+  const path = m[2] && m[2] !== "/" ? decodeURIComponent(m[2]) : "";
+  return { host: m[1], path, uri: `alter://${m[1]}${path.split("/").map(encodeURIComponent).join("/")}` };
+}
+
+/**
+ * The browser cannot receive alterchat:// links, so the demo takes one from
+ * its own address: `?link=<encoded alterchat://share?text=... or connect?...>`.
+ */
+let pendingLink = new URLSearchParams(window.location.search).get("link");
+function takePendingLink(): IncomingLink | null {
+  const raw = pendingLink ?? "";
+  pendingLink = null;
+  if (raw.startsWith("alterchat://connect?")) return { kind: "connect", uri: raw };
+  if (!raw.startsWith("alterchat://share?")) return null;
+  const text = new URLSearchParams(raw.slice("alterchat://share?".length)).get("text") ?? "";
+  if (!text.trim() || [...text].length > 2000 || /[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(text)) return null;
+  return { kind: "share", text };
+}
+
 // ─── Command handlers ───────────────────────────────────────────────────────
 
 function handle(cmd: string, args: Args): unknown {
@@ -216,6 +245,9 @@ function handle(cmd: string, args: Args): unknown {
       const addrs = params.getAll("addr").filter(Boolean);
       return { peer_id, offline_pubkey, addrs };
     }
+    case "parse_alternet_link": return parseAlterNetLink(String(a.uri ?? ""));
+    case "open_alternet_link": parseAlterNetLink(String(a.uri ?? "")); throw "no-handler";
+    case "take_pending_link": return takePendingLink();
     case "get_settings":
     case "get_full_config":
       return { ...config, nick: config.nick || "Misafir" };

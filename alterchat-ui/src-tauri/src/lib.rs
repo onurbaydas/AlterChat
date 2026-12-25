@@ -853,7 +853,16 @@ fn emit_nat_notices(app: &tauri::AppHandle, notices: Vec<alterchat_core::nat::Na
 pub fn run() {
     let (tx, mut rx) = mpsc::channel(100);
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Must be the first plugin: a second launch (for example a link opened by
+    // the OS) hands its arguments to the running instance and exits.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        commands::links::focus_main_window(app);
+    }));
+
+    builder
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -867,6 +876,7 @@ pub fn run() {
             onion_addr: tokio::sync::Mutex::new(None),
             received_files: std::sync::Mutex::new(HashMap::new()),
         })
+        .manage(commands::links::PendingLink::default())
         .invoke_handler(tauri::generate_handler![
             commands::social::get_peer_id, commands::messaging::send_message, commands::messaging::join_channel, commands::media::send_file, commands::settings::set_bootstrap_addr, commands::media::send_webrtc_signal,
             commands::settings::get_settings, commands::settings::save_settings, commands::settings::get_full_config, commands::settings::save_full_config, commands::settings::export_profile_config, commands::settings::import_profile_config,
@@ -889,9 +899,12 @@ pub fn run() {
             commands::network_cmds::join_anonymous_channel_cmd,
             commands::files::accept_file_offer, commands::files::reject_file_offer,
             commands::files::open_received_file, commands::files::get_file_transfer_settings,
-            commands::files::save_file_transfer_settings
+            commands::files::save_file_transfer_settings,
+            commands::links::parse_alternet_link, commands::links::open_alternet_link,
+            commands::links::take_pending_link
         ])
         .setup(|app| {
+            commands::links::setup_deep_links(app);
             let app_handle = app.handle().clone();
 
             tauri::async_runtime::spawn(async move {

@@ -264,7 +264,7 @@ pub fn addr_allowed_in_mode(addr: &Multiaddr, mode: &ProxyMode) -> bool {
     }
 }
 
-fn percent_encode(input: &str) -> String {
+pub(crate) fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -277,7 +277,7 @@ fn percent_encode(input: &str) -> String {
     out
 }
 
-fn percent_decode(input: &str) -> Result<String, String> {
+pub(crate) fn percent_decode(input: &str) -> Result<String, String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -302,7 +302,7 @@ fn percent_decode(input: &str) -> Result<String, String> {
             }
         }
     }
-    String::from_utf8(out).map_err(|_| "Invalid UTF-8 in connect URI".to_string())
+    String::from_utf8(out).map_err(|_| "Invalid UTF-8 in URI".to_string())
 }
 
 fn hex_val(b: u8) -> Result<u8, String> {
