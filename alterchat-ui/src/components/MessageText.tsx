@@ -9,7 +9,10 @@ const CANDIDATE = /alter:\/\/[a-z2-7]{56}(?![A-Za-z0-9])(?:\/[^\s<>"]*)?/g;
 /** Links beyond this count in one message stay plain text. */
 const MAX_CARDS = 5;
 
-/** Drops sentence punctuation, but keeps a ")" that closes one in the link. */
+/**
+ * Drops sentence punctuation, but keeps a ")" that closes one in the link.
+ * `TRAILING_PUNCTUATION` in alternet_link.rs has to list the same characters.
+ */
 function trimPunctuation(link: string): string {
   let end = link.length;
   while (end > 0) {
