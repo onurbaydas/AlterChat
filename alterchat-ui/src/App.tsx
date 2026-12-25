@@ -8,6 +8,8 @@ import { TrustGraph } from "./components/TrustGraph";
 import { VaultExport } from "./components/VaultExport";
 import { NetworkStatusBadge } from "./components/NetworkStatusBadge";
 import type { NetworkStatus, Reachability } from "./components/NetworkStatusBadge";
+import { MessageText } from "./components/MessageText";
+import { SharePicker } from "./components/SharePicker";
 import { UpdateChecker } from "./components/UpdateChecker";
 import { detectLang, saveLang, strings, type Lang } from "./i18n";
 import "./index.css";
@@ -15,7 +17,7 @@ import "./index.css";
 import { deriveMediaKey, makeE2EESenderTransform, makeE2EEReceiverTransform } from "./webrtc";
 import type { 
   ChatMessage, PrivateMessage, Friend, SavedGroup, FullConfig,
-  PeerSettings, RoomSettings, WebRtcStream 
+  PeerSettings, RoomSettings, WebRtcStream, IncomingLink
 } from "./types";
 
 type FileTransferItem = {
@@ -75,6 +77,7 @@ function App() {
   const [useOnion, setUseOnion] = useState(false);
   const [peerTrust, setPeerTrust] = useState<Record<string, number>>({});
   const [inputText, setInputText] = useState("");
+  const composerRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [selectedTtl, setSelectedTtl] = useState<number | null>(null);
 
@@ -128,6 +131,8 @@ function App() {
   const [friendConnectCode, setFriendConnectCode] = useState("");
   const [friendConnectAddrs, setFriendConnectAddrs] = useState<string[]>([]);
   const [friendConnectError, setFriendConnectError] = useState("");
+  // The open add-friend form was prefilled by a link from another application.
+  const [friendFromLink, setFriendFromLink] = useState(false);
   const [myConnectUri, setMyConnectUri] = useState("");
   const [codeCopied, setCodeCopied] = useState(false);
   const [peerSettings, setPeerSettings] = useState<PeerSettings | null>(null);
@@ -171,6 +176,11 @@ function App() {
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus>("connecting");
   const [reachability, setReachability] = useState<Reachability>(null);
   const [addingFriend, setAddingFriend] = useState(false);
+
+  // alterchat:// links from other applications: the latest one waits here
+  // until no dialog it could overwrite is open.
+  const [incomingLink, setIncomingLink] = useState<IncomingLink | null>(null);
+  const [shareText, setShareText] = useState<string | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -482,7 +492,16 @@ function App() {
       alert(tRef.current.dmBlocked(e.payload.substring(0, 8)));
     });
 
+    // Links opened from other applications. The backend validates them and
+    // keeps the latest one while the profile is locked.
+    const takePendingLink = () => invoke<IncomingLink | null>("take_pending_link")
+      .then(link => { if (link) setIncomingLink(link); })
+      .catch(console.error);
+    const unlistenIncomingLink = listen("incoming-link", takePendingLink);
+    unlistenIncomingLink.then(takePendingLink);
+
     return () => {
+      unlistenIncomingLink.then(f => f());
       unlistenSessionError.then(f => f());
       unlistenRoomJoinFailed.then(f => f());
       unlistenRoomSendFailed.then(f => f());
@@ -831,7 +850,44 @@ function App() {
     }
   };
 
-  const applyConnectCode = async (raw: string) => {
+  useEffect(() => {
+    if (!incomingLink || showAddFriend || shareText !== null) return;
+    setIncomingLink(null);
+    if (incomingLink.kind === 'share') {
+      setShareText(incomingLink.text);
+    } else {
+      // Drop leftovers of an earlier entry so they cannot mix with this invite.
+      setFriendIdInput(""); setFriendNickInput(""); setFriendPubkeyInput(""); setFriendConnectAddrs([]);
+      setFriendFromLink(true);
+      setShowAddFriend(true);
+      applyConnectCode(incomingLink.uri, true);
+    }
+  }, [incomingLink, showAddFriend, shareText]);
+
+  useEffect(() => {
+    if (showAddFriend || !friendFromLink) return;
+    // A dismissed invite must not reappear later without the notice.
+    setFriendFromLink(false);
+    setFriendIdInput(""); setFriendNickInput(""); setFriendPubkeyInput("");
+    setFriendConnectCode(""); setFriendConnectAddrs([]); setFriendConnectError("");
+  }, [showAddFriend, friendFromLink]);
+
+  // Puts shared text into the chosen composer. Sending stays with the user.
+  const handlePickShareTarget = (target: { type: 'group' | 'friend'; id: string }) => {
+    if (shareText === null) return;
+    // The composer has one line and would join lines without a space.
+    const text = shareText.replace(/\n+/g, " ").trim();
+    if (target.type === 'group') {
+      const group = savedGroups.find(g => g.channel_name === target.id);
+      invoke("join_channel", { name: target.id, password: group?.password || null }).catch(err => setUiError(String(err)));
+    }
+    setActiveContext(target);
+    setInputText(prev => prev.trim() ? `${prev.trimEnd()} ${text}` : text);
+    setShareText(null);
+    composerRef.current?.focus();
+  };
+
+  const applyConnectCode = async (raw: string, replaceNick = false) => {
     setFriendConnectCode(raw);
     setFriendConnectError("");
     const trimmed = raw.trim();
@@ -850,7 +906,10 @@ function App() {
       );
       setFriendIdInput(parsed.peer_id);
       if (parsed.offline_pubkey) setFriendPubkeyInput(parsed.offline_pubkey);
-      if (!friendNickInput.trim()) setFriendNickInput(parsed.peer_id.substring(0, 8));
+      if (replaceNick || !friendNickInput.trim()) {
+        const known = friends.find(f => f.peer_id === parsed.peer_id);
+        setFriendNickInput(known?.nickname || parsed.peer_id.substring(0, 8));
+      }
       setFriendConnectAddrs(parsed.addrs || []);
     } catch (err) {
       setFriendConnectAddrs([]);
@@ -1167,10 +1226,19 @@ function App() {
   const currentMessages = activeContext.type === 'group'
     ? (channelMessages[activeContext.id] || [])
     : (privateMessages[activeContext.id] || []).map(m => ({
+        own: m.sender_is_me,
         sender: m.sender_is_me ? "You" : (friends.find(f => f.peer_id === m.peer_id)?.nickname || m.peer_id.substring(0,6)),
         text: m.text,
         timestamp: m.timestamp
       }));
+
+  // Links from anyone else get a warning and a confirmation step. Decided by
+  // peer id and signature, not by the display name.
+  const isTrustedSender = (msg: { own?: boolean; peer_id?: string; verified?: boolean }) => {
+    if (msg.own) return true;
+    const sender = activeContext.type === 'friend' ? activeContext.id : msg.verified === true ? msg.peer_id : undefined;
+    return !!sender && (sender === peerId || friends.some(f => f.peer_id === sender && !f.blocked));
+  };
 
   const activeTitle = activeContext.type === 'group'
     ? `# ${activeContext.id}`
@@ -1475,6 +1543,12 @@ function App() {
         <div className="modal-overlay">
           <div className="modal-content">
             <h3>{t.addFriendTitle}</h3>
+            {friendFromLink && (
+              <div className="settings-note" role="note">
+                ⚠ {t.connectFromLink}
+                {friends.some(f => f.peer_id === friendIdInput) && ` ${t.connectAlreadyFriend}`}
+              </div>
+            )}
             <div className="modal-form">
               <label>{t.connectCodeLabel}</label>
               <input
@@ -1519,6 +1593,18 @@ function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Text shared by another application */}
+      {shareText !== null && (
+        <SharePicker
+          text={shareText}
+          friends={friends}
+          groups={savedGroups}
+          onPick={handlePickShareTarget}
+          onClose={() => setShareText(null)}
+          lang={lang}
+        />
       )}
 
       {showContextSettings && (
@@ -1700,7 +1786,7 @@ function App() {
                   )}
                   <span className="msg-time">{formatTime(msg.timestamp)}</span>
                 </div>
-                <div className="msg-text">{msg.text === "[MESSAGE EXPIRED]" ? t.msgExpired : msg.text}</div>
+                <div className="msg-text">{msg.text === "[MESSAGE EXPIRED]" ? t.msgExpired : <MessageText text={msg.text} trustedSender={isTrustedSender(msg)} lang={lang} />}</div>
               </div>
             </div>
           ))}
@@ -1710,7 +1796,7 @@ function App() {
         <div className="input-area">
           <form className="input-box" onSubmit={handleSend}>
             <button type="button" className="icon-btn" title={t.uploadFile} onClick={() => { setSelectedPeerFile(activeContext.id); fileInputRef.current?.click(); }}>📎</button>
-            <input type="text" value={inputText} onChange={(e) => setInputText(e.target.value)} placeholder={t.transmitTo(activeTitle.replace(/^# |^@ /, ''))} autoFocus />
+            <input ref={composerRef} type="text" value={inputText} onChange={(e) => setInputText(e.target.value)} placeholder={t.transmitTo(activeTitle.replace(/^# |^@ /, ''))} autoFocus />
             <select className="select-cyber" value={selectedTtl || ""} onChange={e => setSelectedTtl(e.target.value ? parseInt(e.target.value) : null)} title={t.ttlTitle}>
               <option value="">{`⏱️ ${t.ttlKeep}`}</option>
               <option value="5">{`🔥 5${t.unitSec}`}</option>

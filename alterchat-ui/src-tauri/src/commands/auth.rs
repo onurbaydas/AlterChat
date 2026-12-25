@@ -25,6 +25,9 @@ pub async fn panic_wipe(
         wipe_path(&path);
     }
     profile::cleanup_amnesic_dirs();
+    // `process::exit` skips Tauri's own cleanup, so release the instance lock.
+    #[cfg(desktop)]
+    tauri_plugin_single_instance::destroy(&app);
     std::process::exit(0);
 }
 

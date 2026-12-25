@@ -342,6 +342,21 @@ const tr = {
     vaultExported: "Kasa dışa aktarıldı. Hex metnini kopyala, diğer cihazında içe aktar.",
     vaultImported: "✓ Kasa içe aktarıldı. Ayarların geçmesi için uygulamayı yeniden başlat.",
 
+    // --- AlterNet links / links from other apps ---
+    alterNetSite: "AlterNet sitesi",
+    alterNetOpen: "AlterNet'te aç",
+    alterNetUnknownSender: "Gönderen arkadaşın değil",
+    alterNetConfirm: "Bu bağlantı arkadaş listende olmayan birinden geldi. Açarsan AlterNet bu siteye bağlanır. Adresi kontrol et.",
+    alterNetOpenAnyway: "Yine de aç",
+    alterNetMissing: "Bağlantı açılamadı. AlterNet kurulu olmayabilir.",
+    alterNetNotOpened: "AlterNet açılmadı mı?",
+    alterNetDownload: "AlterNet'i indir",
+    shareTitle: "Sohbette paylaş",
+    shareNote: "Bu metin başka bir uygulamadan geldi. Seçtiğin sohbetin mesaj kutusuna yazılır, sen göndermeden gitmez.",
+    shareNoTargets: "Henüz kayıtlı oda veya arkadaş yok.",
+    connectFromLink: "Bu bilgiler başka bir uygulamadan açılan bağlantıyla geldi. Eklemeden önce kontrol et.",
+    connectAlreadyFriend: "Bu kişi zaten arkadaşın; eklersen kayıtlı bilgileri güncellenir.",
+
     // --- live demo ---
     demoBanner: "Canlı demo — tarayıcıda sahte ağla çalışır, gerçek mesaj gönderilmez",
     demoDownload: "İndir",
@@ -668,6 +683,21 @@ const en: Strings = {
     vaultPwDataRequired: "Password and vault data required",
     vaultExported: "Vault exported. Copy the hex string and import on your other device.",
     vaultImported: "✓ Vault imported successfully. Restart to apply settings.",
+
+    // --- AlterNet links / links from other apps ---
+    alterNetSite: "AlterNet site",
+    alterNetOpen: "Open in AlterNet",
+    alterNetUnknownSender: "Sender is not a friend",
+    alterNetConfirm: "This link came from someone who is not in your friend list. If you open it, AlterNet connects to that site. Check the address.",
+    alterNetOpenAnyway: "Open anyway",
+    alterNetMissing: "The link could not be opened. AlterNet may not be installed.",
+    alterNetNotOpened: "AlterNet did not open?",
+    alterNetDownload: "Download AlterNet",
+    shareTitle: "Share in a conversation",
+    shareNote: "This text came from another application. It is placed in the message box of the conversation you pick and is not sent until you send it.",
+    shareNoTargets: "No saved rooms or friends yet.",
+    connectFromLink: "These details came from a link opened by another application. Check them before adding.",
+    connectAlreadyFriend: "This peer is already your friend; adding updates the stored details.",
 
     // --- live demo ---
     demoBanner: "Live demo — simulated network in your browser, no real messages are sent",

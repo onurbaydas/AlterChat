@@ -1,3 +1,4 @@
+pub mod alternet_link;
 pub mod connect_uri;
 pub mod crdt;
 pub mod crypto;

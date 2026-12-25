@@ -92,3 +92,13 @@ export interface WebRtcStream {
   stream: MediaStream;
   type: 'video' | 'screen' | 'audio';
 }
+/** Validated `alter://` link, from `parse_alternet_link`. */
+export interface AlterNetLink {
+  uri: string;
+  host: string;
+  path: string;
+}
+/** Validated `alterchat://` link opened from another application. */
+export type IncomingLink =
+  | { kind: 'connect'; uri: string }
+  | { kind: 'share'; text: string };

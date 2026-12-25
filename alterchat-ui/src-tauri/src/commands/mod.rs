@@ -18,5 +18,6 @@ pub mod settings;
 pub mod social;
 #[macro_use]
 pub mod storage;
+pub mod links;
 pub mod network_cmds;
 pub mod system;
