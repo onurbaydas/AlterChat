@@ -12,7 +12,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-mono": "^6.0.0",
     "@fontsource/vt323": "^5.3.1",
     "@tauri-apps/api": "~2.13.0",
     "@tauri-apps/plugin-opener": "~2.7.0",
